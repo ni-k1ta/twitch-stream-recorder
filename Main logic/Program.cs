@@ -125,7 +125,7 @@ internal class Program
         var eventSubscribe = new TwitchEventSubscribeManager(api, _ws, config, channelId, _log);
 
         await using var tgChannel = new TelegramChannelService(config.TelegramChannelId, config.TelegramChannelChatId, tgBot, 0, "", _log);
-        await tgChannel.BotLoginAsync(); // нужно для активации принятия событий (обновлений) _bot.Client.WithUpdateManager(OnUpdate); - таким образом автоматически удаляются сервисные сообщения в тг чате канала о добавлении\удалении новых участников
+        await tgChannel.BotLoginAsync(); // нужно для активации принятия событий (обновлений) _bot.Client.WithUpdateManager(); - таким образом автоматически удаляются сервисные сообщения в тг чате канала о добавлении\удалении новых участников
 
         var result720Cleaner = new Result720CleanerService(
                  root: AppContext.BaseDirectory,
