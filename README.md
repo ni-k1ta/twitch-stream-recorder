@@ -39,7 +39,9 @@ Download the archive for your platform from the [latest release](https://github.
 
 ### Desktop app
 
-Run `TwitchStreamRecorder`. On first start the settings window opens: enter the channel and the Twitch Client ID, click **Sign in with Twitch** and confirm the code in the browser. Telegram publishing can be enabled on the Telegram tab.
+Run `TwitchStreamRecorder` (the interface is in Russian). On first start the settings window opens: enter the channel and the Twitch Client ID, click **Войти через Twitch** (sign in with Twitch) and confirm the code in the browser. Telegram publishing can be enabled on the Telegram tab.
+
+Stopping while a stream is being recorded or processed asks whether to finish processing what was recorded (saved to disk, not published) or to abort right away; the same applies to closing the app.
 
 Settings are stored in `%APPDATA%\TwitchStreamRecorder` (Windows) or `~/.config/twitch-stream-recorder` (Linux); recordings go to `Videos/TwitchStreamRecorder` by default. A `recorder.json` from the console version placed next to the executable is imported on first start.
 
@@ -118,7 +120,11 @@ Placeholders: `{titles}` / `{categories}` (all titles / categories of the stream
     result_HH_mm/rec000_*.temp.mkv         while transcoding (playable even if interrupted)
 ```
 
-Only folders matching this pattern are ever cleaned up, so the output folder can be shared with other files.
+Only folders matching this pattern are ever cleaned up, so the output folder can be shared with other files. Each buffer folder holds a small `.recorder-state` file that marks whether its recording was fully processed (used by `RecoverUnfinishedSessions`).
+
+## Upgrading from 1.x
+
+The console service reads the 1.x `recorder.json` as is; new settings get their defaults, and with the default templates the Telegram post looks exactly as before. Quality presets are unchanged; the only difference in the output is that files are transcoded into `.temp.mkv` and remuxed to `.mp4` (previously `.temp.mp4`), and on Windows the encoder is now detected automatically instead of always using Quick Sync — set `"VideoEncoder": "hevc_qsv"` to keep the old behaviour. Recordings made by 1.x are never picked up by the recovery.
 
 ## Building from source
 
