@@ -15,19 +15,23 @@ public static class Dialogs
         (Application.Current?.ApplicationLifetime as IClassicDesktopStyleApplicationLifetime)?.Windows
             .LastOrDefault(w => w.IsVisible);
 
-    public static Task MessageAsync(string title, string text) => ShowAsync(title, text, "OK", null);
+    public static Task MessageAsync(string title, string text) => ChooseAsync(title, text, "OK");
 
     public static async Task<bool> ConfirmAsync(string title, string text, string yes, string no) =>
-        await ShowAsync(title, text, yes, no);
+        await ChooseAsync(title, text, yes, no) == 0;
 
-    private static async Task<bool> ShowAsync(string title, string text, string primary, string? secondary)
+    /// <summary>
+    /// Shows a dialog with buttons; the first is the accent (default) one, the last one cancels.
+    /// Returns the index of the pressed button, or -1 when the window was closed.
+    /// </summary>
+    public static async Task<int> ChooseAsync(string title, string text, params string[] choices)
     {
-        var result = false;
+        var result = -1;
 
         var window = new Window
         {
             Title = title,
-            Width = 440,
+            Width = 480,
             SizeToContent = SizeToContent.Height,
             CanResize = false,
             ShowInTaskbar = false,
@@ -35,18 +39,23 @@ public static class Dialogs
             Background = Application.Current?.FindResource("WindowBackground") as IBrush
         };
 
-        var primaryButton = new Button { Content = primary, MinWidth = 96, HorizontalContentAlignment = HorizontalAlignment.Center, IsDefault = true };
-        primaryButton.Classes.Add("accent");
-        primaryButton.Click += (_, _) => { result = true; window.Close(); };
-
-        var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, HorizontalAlignment = HorizontalAlignment.Right };
-        if (secondary != null)
+        var buttons = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right };
+        for (int i = choices.Length - 1; i >= 0; i--)
         {
-            var secondaryButton = new Button { Content = secondary, MinWidth = 96, HorizontalContentAlignment = HorizontalAlignment.Center, IsCancel = true };
-            secondaryButton.Click += (_, _) => window.Close();
-            buttons.Children.Add(secondaryButton);
+            int index = i;
+            var button = new Button
+            {
+                Content = choices[i],
+                MinWidth = 96,
+                Margin = new Thickness(8, 0, 0, 0),
+                HorizontalContentAlignment = HorizontalAlignment.Center,
+                IsDefault = i == 0,
+                IsCancel = i == choices.Length - 1 && choices.Length > 1
+            };
+            if (i == 0) button.Classes.Add("accent");
+            button.Click += (_, _) => { result = index; window.Close(); };
+            buttons.Children.Add(button);
         }
-        buttons.Children.Add(primaryButton);
 
         window.Content = new StackPanel
         {
@@ -71,5 +80,19 @@ public static class Dialogs
         }
 
         return result;
+    }
+
+    /// <summary>
+    /// Asks how to stop while a stream is being recorded or processed.
+    /// Returns true = finish processing first, false = abort, null = don't stop.
+    /// </summary>
+    public static async Task<bool?> AskStopModeAsync(bool recording, string action)
+    {
+        var text = recording
+            ? "Сейчас идёт запись стрима.\n\n«Обработать записанное» – запись остановится, уже записанное будет перекодировано и сохранено на диск (без публикации в Telegram). Это может занять время.\n\n«Прервать» – всё остановится сразу; необработанная запись останется в буфер-файлах."
+            : "Сейчас идёт обработка или загрузка записи.\n\n«Дождаться окончания» – обработка и публикация завершатся как обычно.\n\n«Прервать» – всё остановится сразу; необработанная запись останется в буфер-файлах.";
+
+        var choice = await ChooseAsync(action, text, recording ? "Обработать записанное" : "Дождаться окончания", "Прервать", "Отмена");
+        return choice switch { 0 => true, 1 => false, _ => null };
     }
 }

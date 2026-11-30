@@ -35,6 +35,18 @@ public static partial class DirectoriesManager
             .Where(d => SessionNameRegex().IsMatch(d.Name));
     }
 
+    /// <summary>
+    /// Buffer folders whose recording was never finished (crash, power loss, aborted stop): marked by
+    /// <see cref="BufferState"/> as recording/processing. Buffers of the original recorder have no marker and are ignored.
+    /// </summary>
+    public static IEnumerable<(DirectoryInfo Buffer, string? ResultDirectory)> EnumerateUnfinishedBuffers(string outputRoot) =>
+        EnumerateSessions(outputRoot)
+            .SelectMany(s => s.EnumerateDirectories("buffer_*", SearchOption.TopDirectoryOnly))
+            .Select(d => (Dir: d, State: BufferState.Read(d.FullName)))
+            .Where(x => x.State is { State: not BufferState.Done } && x.Dir.EnumerateFiles("*.ts").Any(f => f.Length > 0))
+            .OrderBy(x => x.Dir.CreationTimeUtc)
+            .Select(x => (x.Dir, x.State!.Value.ResultDirectory));
+
     private static string CreateTimestampedDirectory(string basePath, string directoryPrefix, string timestampFormat)
     {
         var name = $"{directoryPrefix}_{DateTime.Now.ToString(timestampFormat)}";
@@ -47,6 +59,44 @@ public static partial class DirectoriesManager
         catch (Exception ex)
         {
             throw new IOException($"Не удалось создать директорию {fullPath}: {ex.Message}", ex);
+        }
+    }
+}
+
+/// <summary>
+/// Marker file in a buffer folder: what happened to the recording. Lets the recorder find recordings that were
+/// interrupted and process them later.
+/// </summary>
+public static class BufferState
+{
+    public const string Recording = "recording";
+    public const string Processing = "processing";
+    public const string Done = "done";
+
+    private const string FileName = ".recorder-state";
+
+    public static void Write(string bufferDirectory, string state, string? resultDirectory = null)
+    {
+        try
+        {
+            File.WriteAllLines(Path.Combine(bufferDirectory, FileName), resultDirectory == null ? [state] : [state, resultDirectory]);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { /* best effort */ }
+    }
+
+    public static (string State, string? ResultDirectory)? Read(string bufferDirectory)
+    {
+        try
+        {
+            var path = Path.Combine(bufferDirectory, FileName);
+            if (!File.Exists(path)) return null;
+            var lines = File.ReadAllLines(path);
+            if (lines.Length == 0) return null;
+            return (lines[0].Trim(), lines.Length > 1 && lines[1].Trim().Length > 0 ? lines[1].Trim() : null);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return null;
         }
     }
 }

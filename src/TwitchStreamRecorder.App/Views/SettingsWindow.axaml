@@ -23,6 +23,44 @@
     </Style>
   </Window.Styles>
 
+  <Window.DataTemplates>
+    <!-- quality preset editor: fields <-> options string -->
+    <DataTemplate DataType="vm:PresetEditorViewModel">
+      <Border Classes="card">
+        <StackPanel Spacing="4">
+          <TextBlock Classes="caption" Text="Кодировщик" />
+          <ComboBox ItemsSource="{Binding Encoders}" SelectedItem="{Binding SelectedEncoder}" HorizontalAlignment="Stretch" />
+
+          <Grid ColumnDefinitions="*,12,*" Margin="0,6,0,0">
+            <StackPanel IsVisible="{Binding HasSpeed}" Spacing="4">
+              <TextBlock Classes="caption" Text="{Binding SpeedLabel}" />
+              <ComboBox ItemsSource="{Binding SpeedValues}" SelectedItem="{Binding Speed}" HorizontalAlignment="Stretch" />
+            </StackPanel>
+            <StackPanel Grid.Column="2" IsVisible="{Binding HasQuality}" Spacing="4">
+              <TextBlock Classes="caption" Text="{Binding QualityLabel}" />
+              <TextBox Text="{Binding Quality}" />
+            </StackPanel>
+          </Grid>
+          <TextBlock Classes="hint" Text="{Binding QualityHint}" IsVisible="{Binding HasQuality}" />
+
+          <TextBlock Classes="caption" Text="Другие параметры" Margin="0,6,0,0" />
+          <TextBox Text="{Binding Extra}" Watermark="например: -rc vbr -bf 3" />
+
+          <TextBlock Classes="caption" Text="Строка параметров ffmpeg (после -c:v)" Margin="0,6,0,0" />
+          <TextBox Text="{Binding Args}" FontFamily="Cascadia Mono,Consolas,DejaVu Sans Mono,monospace" TextWrapping="Wrap" />
+
+          <Grid ColumnDefinitions="*,Auto" Margin="0,4,0,0">
+            <TextBlock Classes="hint" VerticalAlignment="Center" TextWrapping="Wrap">
+              <Run Text="Стандартный:" />
+              <Run Text="{Binding DefaultArgs}" FontFamily="Cascadia Mono,Consolas,DejaVu Sans Mono,monospace" />
+            </TextBlock>
+            <Button Grid.Column="1" Content="Сбросить" Command="{Binding ResetCommand}" IsEnabled="{Binding IsCustom}" Margin="8,0,0,0" />
+          </Grid>
+        </StackPanel>
+      </Border>
+    </DataTemplate>
+  </Window.DataTemplates>
+
   <Grid RowDefinitions="Auto,*,Auto">
 
     <!-- first-run hint -->
@@ -135,6 +173,36 @@
                 </ItemsControl.ItemTemplate>
               </ItemsControl>
               <Button Content="Добавить ссылку" Command="{Binding AddSocialLinkCommand}" />
+
+              <TextBlock Classes="label" Text="Текст поста о стриме" />
+              <TextBlock Classes="hint" Text="Один пост в канале редактируется по ходу стрима. Для каждого этапа – свой шаблон в формате Markdown." />
+              <ComboBox ItemsSource="{Binding TemplateStages}" SelectedItem="{Binding SelectedTemplate}" HorizontalAlignment="Stretch" Margin="0,6,0,0">
+                <ComboBox.ItemTemplate>
+                  <DataTemplate x:DataType="vm:SettingsViewModel+TemplateStage">
+                    <TextBlock Text="{Binding Name}" />
+                  </DataTemplate>
+                </ComboBox.ItemTemplate>
+              </ComboBox>
+              <TextBox Text="{Binding TemplateText}" AcceptsReturn="True" TextWrapping="Wrap" MinHeight="180" MaxHeight="320"
+                       FontFamily="Cascadia Mono,Consolas,DejaVu Sans Mono,monospace" Margin="0,6,0,0" />
+              <Grid ColumnDefinitions="*,Auto" Margin="0,4,0,0">
+                <TextBlock Classes="hint" Text="{Binding TemplateLength}" VerticalAlignment="Center" />
+                <Button Grid.Column="1" Content="Сбросить к стандартному" Command="{Binding ResetTemplateCommand}" />
+              </Grid>
+              <TextBlock Text="Слишком длинный текст для подписи под превью – Telegram его не примет." Foreground="#FF8A8A"
+                         IsVisible="{Binding TemplateTooLong}" TextWrapping="Wrap" />
+
+              <TextBlock Classes="caption" Text="Предпросмотр (пример данных)" Margin="0,10,0,4" />
+              <Border Classes="card">
+                <SelectableTextBlock x:Name="TemplatePreviewText" TextWrapping="Wrap" />
+              </Border>
+
+              <Expander Header="Подстановки и разметка" Margin="0,8,0,0" HorizontalAlignment="Stretch">
+                <StackPanel Spacing="8">
+                  <SelectableTextBlock Text="{Binding PlaceholdersHelp}" TextWrapping="Wrap" FontFamily="Cascadia Mono,Consolas,DejaVu Sans Mono,monospace" FontSize="12" />
+                  <SelectableTextBlock Text="{Binding MarkdownHelp}" TextWrapping="Wrap" FontFamily="Cascadia Mono,Consolas,DejaVu Sans Mono,monospace" FontSize="12" />
+                </StackPanel>
+              </Expander>
             </StackPanel>
           </StackPanel>
         </ScrollViewer>
@@ -152,7 +220,7 @@
 
             <TextBlock Classes="label" Text="Кодировщик видео" />
             <ComboBox ItemsSource="{Binding EncoderOptions}" SelectedItem="{Binding SelectedEncoder}" HorizontalAlignment="Stretch" />
-            <TextBlock Classes="hint" Text="Автоматический выбор проверяет видеокарты и пробно кодирует несколько кадров: NVIDIA NVENC → AMD (AMF / VAAPI) → Intel Quick Sync → процессор (x264). Если аппаратный кодировщик начнёт сбоить во время записи, будет использован процессор." />
+            <TextBlock Classes="hint" Text="Автоматический выбор пробно кодирует несколько кадров каждым кодировщиком видеокарты: HEVC (NVIDIA NVENC → AMD AMF / VAAPI → Intel Quick Sync), затем H.264 в том же порядке (старые видеокарты умеют только H.264), иначе процессор (x264). Если аппаратный кодировщик начнёт сбоить во время записи, будет использован процессор." />
             <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,8,0,0">
               <Button Content="Определить сейчас" Command="{Binding DetectEncoderCommand}" IsEnabled="{Binding !IsDetecting}" />
               <ProgressBar IsIndeterminate="True" Width="120" IsVisible="{Binding IsDetecting}" Foreground="{DynamicResource AccentBrand}" />
@@ -163,8 +231,29 @@
             <TextBox Text="{Binding StreamQuality}" />
             <TextBlock Classes="hint" Text="Варианты через запятую в порядке предпочтения, например: 1080p,best,720p" />
 
-            <TextBlock Classes="label" Text="Длина одного файла записи, минут" />
+            <TextBlock Classes="label" Text="Пресет качества" />
+            <TextBlock Classes="hint" Text="Параметры ffmpeg для выбранного кодировщика. Можно менять поля или вставить строку целиком – они обновляют друг друга. По умолчанию – стандартные пресеты." />
+            <ContentControl Content="{Binding MainPreset}" Margin="0,6,0,0" />
+
+            <TextBlock Classes="label" Text="Разбивать запись на файлы по, минут" />
             <NumericUpDown Value="{Binding SegmentMinutes}" Minimum="1" Maximum="1440" Increment="5" FormatString="0" />
+            <TextBlock Classes="hint" Text="Не ограничивает запись: стрим записывается до конца и сохраняется кусками этой длины." />
+
+            <TextBlock Classes="label" Text="Длительность записи" />
+            <CheckBox Content="Останавливать запись стрима через заданное время" IsChecked="{Binding LimitRecording}" />
+            <StackPanel Orientation="Horizontal" Spacing="8" IsEnabled="{Binding LimitRecording}" Margin="0,4,0,0">
+              <NumericUpDown Value="{Binding MaxRecordingMinutes}" Minimum="1" Maximum="10080" Increment="30" FormatString="0" />
+              <TextBlock Text="минут" VerticalAlignment="Center" />
+            </StackPanel>
+            <TextBlock Classes="hint" Text="Выключено – запись до конца стрима. После остановки по времени записанное обрабатывается и публикуется как обычно, следующая запись начнётся со следующим эфиром." />
+
+            <TextBlock Classes="label" Text="Прерванные записи" />
+            <CheckBox Content="При запуске дообрабатывать записи, прерванные сбоем или отключением" IsChecked="{Binding RecoverUnfinished}" />
+            <TextBlock Classes="hint" Text="Записи, обработка которых не завершилась (сбой, выключение компьютера, «Прервать»), будут перекодированы из буфер-файлов и сохранены на диск, по одной и только когда не идёт стрим. В Telegram не публикуются." />
+
+            <TextBlock Classes="label" Text="Кодировщик для копии 720p (Telegram)" />
+            <ComboBox ItemsSource="{Binding Encoder720Options}" SelectedItem="{Binding SelectedEncoder720}" HorizontalAlignment="Stretch" />
+            <ContentControl Content="{Binding Preset720}" Margin="0,6,0,0" />
           </StackPanel>
         </ScrollViewer>
       </TabItem>

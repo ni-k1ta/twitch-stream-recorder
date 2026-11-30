@@ -10,7 +10,10 @@ using TwitchStreamRecorder.Core.Telegram;
 namespace TwitchStreamRecorder.Core.Recording;
 
 internal sealed record TranscoderOptions(string Encoder, int SegmentMinutes, bool Publish, bool Upload720p,
-                                         long MaxUploadBytes = TranscoderService.TelegramMaxUploadBytes);
+                                         long MaxUploadBytes = TranscoderService.TelegramMaxUploadBytes,
+                                         string Encoder720p = EncoderDetector.CpuEncoder,
+                                         IReadOnlyDictionary<string, string>? Presets = null,
+                                         IReadOnlyDictionary<string, string>? Presets720p = null);
 
 /// <summary>
 /// Reads the buffer files while they are being written and feeds them into FFmpeg (live transcoding
@@ -36,6 +39,12 @@ internal sealed partial class TranscoderService(ILogger logger, StreamState stre
     public Process? FfmpegProc { get; set; }
     public Process? FfmpegProc720 { get; set; }
 
+    /// <summary>Set when the user stopped the recording mid-stream: the result is only saved to disk.</summary>
+    public volatile bool SuppressPublish;
+
+    /// <summary>Folder of the finished recording (set after the faststart pass).</summary>
+    public string? LastResultDirectory { get; private set; }
+
     [GeneratedRegex(@"frame=\s*\d+.*time=(?<time>\d{2}:\d{2}:\d{2}\.\d+).*speed=\s*(?<speed>(?:N/A|[\d\.]+))x")]
     private static partial Regex ProgressRegex();
 
@@ -56,35 +65,48 @@ internal sealed partial class TranscoderService(ILogger logger, StreamState stre
         _bufferSize = bufferSize;
     }
 
+    /// <summary>
+    /// Live transcoding writes Matroska: unlike MP4 it stays readable when FFmpeg is killed (stop, crash, power
+    /// loss). The faststart pass remuxes it into MP4 without re-encoding.
+    /// </summary>
+    internal const string IntermediateExtension = ".temp.mkv";
+
     // Zero-padded index keeps lexical order == recording order (rec10 used to sort before rec2).
     private string PrepareToTranscoding(string transcodeResultDirectory) =>
-        Path.Combine(transcodeResultDirectory, $"rec{_outputFileIndex++:D3}_%Y-%m-%d_%H-%M-%S.temp.mp4");
+        Path.Combine(transcodeResultDirectory, $"rec{_outputFileIndex++:D3}_%Y-%m-%d_%H-%M-%S{IntermediateExtension}");
 
-    private List<string> EncoderArgs(string input) => Encoder switch
+    private static string VaapiDevice => EncoderDetector.VaapiDevice() ?? "/dev/dri/renderD128";
+
+    private static bool Is(string encoder, string family) => encoder.EndsWith(family, StringComparison.Ordinal);
+
+    private List<string> EncoderArgs(string input)
     {
-        "hevc_qsv" =>
-        [
-            "-hwaccel", "qsv", "-hwaccel_output_format", "qsv", "-extra_hw_frames", "64",
-            "-i", input, "-c:v", "hevc_qsv", "-preset", "1", "-global_quality", "20"
-        ],
-        "hevc_nvenc" =>
-        [
-            "-hwaccel", "cuda", "-hwaccel_output_format", "cuda",
-            "-i", input, "-c:v", "hevc_nvenc", "-preset", "p5", "-rc", "vbr", "-cq", "23"
-        ],
-        "hevc_amf" =>
-        [
-            "-i", input, "-c:v", "hevc_amf", "-quality", "quality", "-rc", "cqp", "-qp_i", "22", "-qp_p", "24"
-        ],
-        "hevc_vaapi" =>
-        [
-            "-vaapi_device", EncoderDetector.VaapiDevice() ?? "/dev/dri/renderD128",
-            "-i", input, "-vf", "format=nv12,hwupload", "-c:v", "hevc_vaapi", "-qp", "22"
-        ],
-        "libx265" => ["-i", input, "-c:v", "libx265", "-preset", "fast", "-crf", "26"],
-        "copy" => ["-i", input, "-c:v", "copy"],
-        _ => ["-i", input, "-c:v", "libx264", "-preset", "faster", "-crf", "23"]
-    };
+        var enc = Encoder;
+        if (enc == "copy") return ["-i", input, "-c:v", "copy"];
+
+        var args = new List<string>();
+        if (Is(enc, "_qsv")) args.AddRange(["-hwaccel", "qsv", "-hwaccel_output_format", "qsv", "-extra_hw_frames", "64"]);
+        else if (Is(enc, "_nvenc")) args.AddRange(["-hwaccel", "cuda", "-hwaccel_output_format", "cuda"]);
+        else if (Is(enc, "_vaapi")) args.AddRange(["-vaapi_device", VaapiDevice]);
+
+        args.AddRange(["-i", input]);
+        if (Is(enc, "_vaapi")) args.AddRange(["-vf", "format=nv12,hwupload"]);
+
+        args.AddRange(["-c:v", enc]);
+        args.AddRange(EncoderPresets.Tokenize(EncoderPresets.Resolve(enc, options.Presets, p720: false)));
+        return args;
+    }
+
+    private List<string> Encoder720Args(string input)
+    {
+        var enc = options.Encoder720p;
+        var args = new List<string>();
+        if (Is(enc, "_vaapi")) args.AddRange(["-vaapi_device", VaapiDevice]);
+
+        args.AddRange(["-i", input, "-vf", Is(enc, "_vaapi") ? "scale=-2:720,format=nv12,hwupload" : "scale=-2:720", "-c:v", enc]);
+        args.AddRange(EncoderPresets.Tokenize(EncoderPresets.Resolve(enc, options.Presets720p, p720: true)));
+        return args;
+    }
 
     internal string[] BuildArgs(string input, string output, TranscodeMode quality)
     {
@@ -96,7 +118,7 @@ internal sealed partial class TranscoderService(ILogger logger, StreamState stre
                 args.AddRange(EncoderArgs(input));
                 break;
             case TranscodeMode.P720:
-                args.AddRange(["-i", input, "-vf", "scale=-2:720", "-c:v", "libx264", "-preset", "fast", "-crf", "23"]);
+                args.AddRange(Encoder720Args(input));
                 break;
         }
 
@@ -108,7 +130,7 @@ internal sealed partial class TranscoderService(ILogger logger, StreamState stre
                 "-f",                   "segment",
                 "-segment_time",        (options.SegmentMinutes * 60).ToString(CultureInfo.InvariantCulture),
                 "-reset_timestamps",    "1",
-                "-segment_format",      "mp4",
+                "-segment_format",      quality == TranscodeMode.Original ? "matroska" : "mp4",
                 "-strftime",            "1"
             ]);
         }
@@ -140,17 +162,21 @@ internal sealed partial class TranscoderService(ILogger logger, StreamState stre
     }
 
     /// <summary>Parses an FFmpeg progress line; returns percent (0..1) and ETA against <paramref name="durationSec"/>.</summary>
-    private static bool TryParseProgress(string line, double durationSec, out double progress, out TimeSpan eta)
+    private static bool TryParseProgress(string line, double durationSec, out double progress, out TimeSpan eta) =>
+        TryParseProgress(line, durationSec, out progress, out eta, out _);
+
+    private static bool TryParseProgress(string line, double durationSec, out double progress, out TimeSpan eta, out double speed)
     {
         progress = 0;
         eta = TimeSpan.Zero;
+        speed = 0;
 
         var m = ProgressRegex().Match(line);
         if (!m.Success) return false;
 
         var t = TimeSpan.ParseExact(m.Groups["time"].Value, @"hh\:mm\:ss\.FFFFFFF", CultureInfo.InvariantCulture);
         var speedStr = m.Groups["speed"].Value;
-        var speed = speedStr != "N/A" ? double.Parse(speedStr, CultureInfo.InvariantCulture) : 0.0;
+        speed = speedStr != "N/A" ? double.Parse(speedStr, CultureInfo.InvariantCulture) : 0.0;
 
         var doneSec = t.TotalSeconds;
         progress = Math.Clamp(doneSec / Math.Max(durationSec, 1), 0, 1);
@@ -206,6 +232,8 @@ internal sealed partial class TranscoderService(ILogger logger, StreamState stre
         }, cts);
 
         string? bufferDirectory = Path.GetDirectoryName(currentBufferFile);
+        if (bufferDirectory != null)
+            BufferState.Write(bufferDirectory, BufferState.Processing, resultDir);
 
         activity.Report("transcode", "Перекодирование записи");
 
@@ -256,10 +284,14 @@ internal sealed partial class TranscoderService(ILogger logger, StreamState stre
                     double durationSec;
                     lock (durationLock) durationSec = fileDurationSec;
 
-                    if (TryParseProgress(e.Data, durationSec, out var progress, out var eta))
+                    if (TryParseProgress(e.Data, durationSec, out var progress, out var eta, out var speed))
                     {
-                        // While live the buffer keeps growing, so a percentage is meaningless.
-                        if (stream.IsLive) activity.Report("transcode", "Перекодирование записи (в реальном времени)");
+                        // While live the buffer keeps growing, so a percentage is meaningless. The speed shows whether
+                        // the machine keeps up: below 1x the backlog grows (nothing is lost, it is processed later).
+                        if (stream.IsLive)
+                            activity.Report("transcode", speed > 0
+                                ? $"Перекодирование записи (в реальном времени, скорость {speed.ToString("0.00", CultureInfo.InvariantCulture)}x{(speed < 0.97 ? " – не успевает, догонит после стрима" : "")})"
+                                : "Перекодирование записи (в реальном времени)");
                         else activity.Report("transcode", "Перекодирование записи", progress, eta);
                     }
                     else
@@ -294,6 +326,11 @@ internal sealed partial class TranscoderService(ILogger logger, StreamState stre
                 }
                 finally
                 {
+                    // End of input lets FFmpeg flush the encoder and close the file properly (abort, pipe errors);
+                    // it is killed only if it does not exit within a few seconds.
+                    try { FfmpegProc.StandardInput.Close(); }
+                    catch (Exception ex) when (ex is IOException or InvalidOperationException or ObjectDisposedException) { }
+
                     await StopProcessAsync(FfmpegProc);
                     FfmpegProc = null;
                 }
@@ -324,9 +361,19 @@ internal sealed partial class TranscoderService(ILogger logger, StreamState stre
         string? finalDir = FinalizeOutputFolder(resultDir);
         if (finalDir == null) return;
 
+        if (bufferDirectory != null)
+            BufferState.Write(bufferDirectory, BufferState.Done, finalDir);
+        LastResultDirectory = finalDir;
+
         if (tgChannel == null)
         {
             _log.Information("Запись сохранена: {Dir}. Публикация в Telegram отключена.", finalDir);
+            return;
+        }
+
+        if (SuppressPublish)
+        {
+            _log.Information("Запись сохранена: {Dir}. Запись остановлена вручную – в Telegram не публикуется.", finalDir);
             return;
         }
 
@@ -598,14 +645,14 @@ internal sealed partial class TranscoderService(ILogger logger, StreamState stre
 
     private async Task FastStartPassAsync(string dir, CancellationToken cts)
     {
-        _log.Information("Запуск процесса сдвига метаданных перекодированных фрагментов для возможности потокового воспроизведения...");
+        _log.Information("Упаковка перекодированных фрагментов в MP4 (метаданные в начале файла для потокового воспроизведения)...");
 
         var maxDegree = Math.Max(1, Environment.ProcessorCount);
         using var limiter = new SemaphoreSlim(maxDegree);
 
         var tasks = new List<Task>();
 
-        foreach (var tmp in Directory.EnumerateFiles(dir, "*.temp.mp4", SearchOption.TopDirectoryOnly).ToList())
+        foreach (var tmp in Directory.EnumerateFiles(dir, "*" + IntermediateExtension, SearchOption.TopDirectoryOnly).ToList())
         {
             await limiter.WaitAsync(cts);
 
@@ -613,7 +660,7 @@ internal sealed partial class TranscoderService(ILogger logger, StreamState stre
             {
                 try
                 {
-                    var src = tmp.Replace(".temp.mp4", ".mp4");
+                    var src = tmp[..^IntermediateExtension.Length] + ".mp4";
 
                     _log.Information("Запуск ffmpeg для файла {File} для копирования и сдвига метаданных...", tmp);
 

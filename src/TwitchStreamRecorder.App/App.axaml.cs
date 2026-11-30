@@ -158,12 +158,33 @@ public partial class App : Application
     public async Task ExitAsync()
     {
         if (_exiting) return;
+
+        bool finish = false;
+        if (Host.IsRunning && MainViewModel.IsBusy(Host.Status))
+        {
+            ShowMainWindow();
+            var choice = await Dialogs.AskStopModeAsync(Host.Status.State == RecorderState.Recording, "Выйти из приложения?");
+            if (choice == null) return;
+            finish = choice.Value;
+        }
+
+        if (_exiting) return;
         _exiting = true;
 
-        MainViewModel.ShowExitingOverlay();
-
-        try { await Host.StopAsync().WaitAsync(TimeSpan.FromSeconds(45)); }
-        catch { /* exit anyway */ }
+        if (finish)
+        {
+            // Can take long (transcoding, uploads); the overlay has an "abort" button.
+            MainViewModel.CanAbortExit = true;
+            MainViewModel.ShowExitingOverlay("Завершение обработки записанного… Приложение закроется само.");
+            try { await Host.FinishAndStopAsync(); }
+            catch { /* exit anyway */ }
+        }
+        else
+        {
+            MainViewModel.ShowExitingOverlay("Завершение работы…");
+            try { await Host.StopAsync().WaitAsync(TimeSpan.FromSeconds(45)); }
+            catch { /* exit anyway */ }
+        }
 
         _settingsWindow?.Close();
         _mainWindow?.Close();

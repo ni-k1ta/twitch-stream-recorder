@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using FFMpegCore;
+using TwitchStreamRecorder.Core;
 using TwitchStreamRecorder.Core.Cleanup;
 using TwitchStreamRecorder.Core.Platform;
 using TwitchStreamRecorder.Core.Recording;
@@ -38,21 +39,24 @@ public class PipelineTests
         $"-f lavfi -i testsrc2=size=1280x720:rate=30 -f lavfi -i sine=frequency=440:sample_rate=48000 -t {seconds} " +
         "-c:v libx264 -preset ultrafast -g 30 -c:a aac -f mpegts -";
 
-    /// <summary>Creates a fake streamlink. With <paramref name="crashFirst"/> the first run "crashes" (exit 2) half way.</summary>
-    private static string CreateFakeStreamlink(TempDir dir, int seconds, bool crashFirst)
+    /// <summary>
+    /// Creates a fake streamlink. With <paramref name="firstExitCode"/> the first run ends half way with that code
+    /// (2 = crash, 0/1 = "stream ended", e.g. after a network failure), the second run delivers the other half.
+    /// </summary>
+    private static string CreateFakeStreamlink(TempDir dir, int seconds, int? firstExitCode)
     {
-        var marker = dir.Combine("crashed.marker");
+        var marker = dir.Combine("first-run.marker");
 
         if (OperatingSystem.IsWindows())
         {
             var path = dir.Combine("streamlink.cmd");
-            var body = crashFirst
+            var body = firstExitCode is { } code
                 ? $"""
                    @echo off
                    if not exist "{marker}" (
                      echo x> "{marker}"
                      {FfmpegGenerate(seconds / 2)}
-                     exit /b 2
+                     exit /b {code}
                    )
                    {FfmpegGenerate(seconds / 2)}
                    exit /b 0
@@ -68,13 +72,13 @@ public class PipelineTests
         else
         {
             var path = dir.Combine("streamlink");
-            var body = crashFirst
+            var body = firstExitCode is { } code
                 ? $"""
                    #!/bin/sh
                    if [ ! -f "{marker}" ]; then
                      touch "{marker}"
                      {FfmpegGenerate(seconds / 2)}
-                     exit 2
+                     exit {code}
                    fi
                    {FfmpegGenerate(seconds / 2)}
                    exit 0
@@ -90,9 +94,13 @@ public class PipelineTests
         }
     }
 
-    private static async Task<string> RunPipelineAsync(TempDir dir, int seconds, bool crashFirst, RecordingSink sink)
+    private sealed record PipelineRun(string Session, RecorderService Recorder, TranscoderService Transcoder);
+
+    private static async Task<PipelineRun> RunPipelineAsync(TempDir dir, int seconds, int? firstExitCode, RecordingSink sink,
+        TimeSpan? stopAfter = null, TimeSpan? maxDuration = null, Func<CancellationToken, Task<bool>>? isChannelLive = null,
+        TimeSpan? abortAfter = null)
     {
-        ToolLocator.Configure(null, CreateFakeStreamlink(dir, seconds, crashFirst));
+        ToolLocator.Configure(null, CreateFakeStreamlink(dir, seconds, firstExitCode));
         try
         {
             var root = dir.Combine("out");
@@ -112,20 +120,45 @@ public class PipelineTests
             transcoder.SetBufferQueue(queue, 512 * 1024);
 
             using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(3));
-            var recording = Task.Run(() => recorder.StartRecording("twitch.tv/testchannel", session, null, () => "token", timeout.Token));
+            if (abortAfter is { } abort) timeout.CancelAfter(abort);
+
+            var recording = Task.Run(() => recorder.StartRecording("twitch.tv/testchannel", session, null, () => "token", timeout.Token,
+                                                                   isChannelLive, maxDuration));
             var transcoding = Task.Run(() => transcoder.StartTranscoding(session, null, cleaner720, timeout.Token));
 
-            await recording;
-            stream.IsLive = false; // what the host does on stream.offline
-            await transcoding;
+            if (stopAfter is { } stop)
+            {
+                await Task.Delay(stop);
+                recorder.StopRecording();   // what "stop and process" does
+            }
 
-            Assert.False(timeout.IsCancellationRequested, "pipeline timed out");
-            return session;
+            try { await recording; } catch (OperationCanceledException) when (abortAfter != null) { }
+            stream.IsLive = false; // what the host does on stream.offline
+            try { await transcoding; } catch (OperationCanceledException) when (abortAfter != null) { }
+
+            if (abortAfter == null)
+                Assert.False(timeout.IsCancellationRequested, "pipeline timed out");
+            else
+                await Task.Delay(500); // let the killed processes release their files
+
+            // what the host does on shutdown
+            foreach (var p in new[] { transcoder.FfmpegProc, recorder.StreamlinkProc })
+                try { p?.Kill(true); } catch { }
+
+            return new PipelineRun(session, recorder, transcoder);
         }
         finally
         {
             ToolLocator.Configure(null, null);
         }
+    }
+
+    private static async Task<double> TotalDuration(string dir, string pattern)
+    {
+        double total = 0;
+        foreach (var v in Directory.GetFiles(dir, pattern))
+            total += (await FFProbe.AnalyseAsync(v)).Duration.TotalSeconds;
+        return total;
     }
 
     [FfmpegFact]
@@ -134,13 +167,13 @@ public class PipelineTests
         using var dir = new TempDir();
         var sink = new RecordingSink();
 
-        var session = await RunPipelineAsync(dir, seconds: 12, crashFirst: false, sink);
+        var session = (await RunPipelineAsync(dir, seconds: 12, firstExitCode: null, sink)).Session;
 
         var result = Assert.Single(Directory.GetDirectories(session, "result_*_FINISHED"));
         var videos = Directory.GetFiles(result, "*.mp4");
         var video = Assert.Single(videos);
         Assert.StartsWith("rec000_", Path.GetFileName(video));
-        Assert.Empty(Directory.GetFiles(result, "*.temp.mp4"));
+        Assert.Empty(Directory.GetFiles(result, "*.temp.*"));
 
         var info = await FFProbe.AnalyseAsync(video);
         Assert.InRange(info.Duration.TotalSeconds, 10, 14);
@@ -152,6 +185,7 @@ public class PipelineTests
 
         var buffer = Assert.Single(Directory.GetDirectories(session, "buffer_*"));
         Assert.Single(Directory.GetFiles(buffer, "*.ts"));
+        Assert.Equal(BufferState.Done, BufferState.Read(buffer)?.State);
         Assert.Contains("transcode", sink.Seen);
         Assert.Contains("faststart", sink.Seen);
     }
@@ -161,17 +195,119 @@ public class PipelineTests
     {
         using var dir = new TempDir();
 
-        var session = await RunPipelineAsync(dir, seconds: 12, crashFirst: true, new RecordingSink());
+        var session = (await RunPipelineAsync(dir, seconds: 12, firstExitCode: 2, new RecordingSink())).Session;
 
         var buffer = Assert.Single(Directory.GetDirectories(session, "buffer_*"));
         Assert.Equal(2, Directory.GetFiles(buffer, "*.ts").Length);  // restarted Streamlink wrote a second buffer
 
         var result = Assert.Single(Directory.GetDirectories(session, "result_*_FINISHED"));
-        double total = 0;
-        foreach (var v in Directory.GetFiles(result, "*.mp4"))
-            total += (await FFProbe.AnalyseAsync(v)).Duration.TotalSeconds;
+        Assert.InRange(await TotalDuration(result, "*.mp4"), 9, 14); // both halves made it into the result
+    }
 
-        Assert.InRange(total, 9, 14); // both halves made it into the result
+    [FfmpegFact]
+    public async Task Restarts_when_streamlink_ends_but_the_channel_is_still_live()
+    {
+        using var dir = new TempDir();
+        RecorderService.RestartWhileLiveDelay = TimeSpan.FromMilliseconds(200);
+        int asked = 0;
+
+        // First run "ends normally" half way (network failure); Twitch says live once, then offline.
+        var session = (await RunPipelineAsync(dir, seconds: 12, firstExitCode: 0, new RecordingSink(),
+            isChannelLive: _ => Task.FromResult(Interlocked.Increment(ref asked) == 1))).Session;
+
+        Assert.Equal(2, asked);
+        var buffer = Assert.Single(Directory.GetDirectories(session, "buffer_*"));
+        Assert.Equal(2, Directory.GetFiles(buffer, "*.ts").Length);
+        var result = Assert.Single(Directory.GetDirectories(session, "result_*_FINISHED"));
+        Assert.InRange(await TotalDuration(result, "*.mp4"), 9, 14);
+    }
+
+    [FfmpegFact]
+    public async Task Ended_stream_is_not_restarted_when_twitch_agrees()
+    {
+        using var dir = new TempDir();
+        int asked = 0;
+
+        var session = (await RunPipelineAsync(dir, seconds: 12, firstExitCode: 0, new RecordingSink(),
+            isChannelLive: _ => { Interlocked.Increment(ref asked); return Task.FromResult(false); })).Session;
+
+        Assert.Equal(1, asked);
+        var buffer = Assert.Single(Directory.GetDirectories(session, "buffer_*"));
+        Assert.Single(Directory.GetFiles(buffer, "*.ts"));
+    }
+
+    [FfmpegFact]
+    public async Task Stop_and_process_keeps_what_was_recorded()
+    {
+        using var dir = new TempDir();
+
+        var run = await RunPipelineAsync(dir, seconds: 30, firstExitCode: null, new RecordingSink(), stopAfter: TimeSpan.FromSeconds(8));
+
+        Assert.True(run.Recorder.StopRequested);
+        Assert.False(run.Recorder.LimitReached);
+        var result = Assert.Single(Directory.GetDirectories(run.Session, "result_*_FINISHED"));
+        Assert.InRange(await TotalDuration(result, "*.mp4"), 3, 12);   // ~8 s minus Streamlink start-up
+        Assert.NotNull(run.Transcoder.LastResultDirectory);
+    }
+
+    [FfmpegFact]
+    public async Task Length_limit_stops_the_recording()
+    {
+        using var dir = new TempDir();
+
+        var run = await RunPipelineAsync(dir, seconds: 30, firstExitCode: null, new RecordingSink(), maxDuration: TimeSpan.FromSeconds(7));
+
+        Assert.True(run.Recorder.LimitReached);
+        var result = Assert.Single(Directory.GetDirectories(run.Session, "result_*_FINISHED"));
+        Assert.InRange(await TotalDuration(result, "*.mp4"), 2, 10);
+    }
+
+    [FfmpegFact]
+    public async Task Aborted_transcoding_leaves_a_readable_file_and_can_be_recovered()
+    {
+        using var dir = new TempDir();
+
+        // Abort mid-stream (like "Прервать", a crash or a power loss).
+        var run = await RunPipelineAsync(dir, seconds: 30, firstExitCode: null, new RecordingSink(), abortAfter: TimeSpan.FromSeconds(10));
+
+        var interrupted = Assert.Single(Directory.GetDirectories(run.Session, "result_*"));
+        Assert.DoesNotContain("_FINISHED", interrupted);
+        var partial = Assert.Single(Directory.GetFiles(interrupted, "*.temp.mkv"));
+        // The interrupted file is usable: it remuxes to MP4 with real content.
+        var remuxed = dir.Combine("partial.mp4");
+        var remux = await ProcessRunner.RunAsync(ToolLocator.Find(Tool.Ffmpeg)!, ["-y", "-loglevel", "error", "-i", partial, "-c", "copy", remuxed], CancellationToken.None);
+        Assert.True(remux.Success, remux.StdErr);
+        Assert.True((await FFProbe.AnalyseAsync(remuxed)).Duration.TotalSeconds > 1, "interrupted Matroska file has content");
+
+        var buffer = new DirectoryInfo(Assert.Single(Directory.GetDirectories(run.Session, "buffer_*")));
+        var root = Path.GetDirectoryName(run.Session)!;
+        var unfinished = Assert.Single(DirectoriesManager.EnumerateUnfinishedBuffers(root));
+        Assert.Equal(buffer.FullName, unfinished.Buffer.FullName);
+        Assert.Equal(interrupted, unfinished.ResultDirectory);
+
+        // Recovery on the next start.
+        await using var cleaner720 = new Result720Cleaner(root, TimeSpan.FromHours(10), TestLog.Silent);
+        var recovered = await RecorderHost.RecoverBufferAsync(buffer, unfinished.ResultDirectory, TestLog.Silent, NullActivitySink.Instance,
+            new TranscoderOptions(EncoderDetector.CpuEncoder, 60, false, false), cleaner720, CancellationToken.None);
+
+        Assert.NotNull(recovered);
+        Assert.False(Directory.Exists(interrupted));
+        var bufferSeconds = (await FFProbe.AnalyseAsync(Directory.GetFiles(buffer.FullName, "*.ts")[0])).Duration.TotalSeconds;
+        Assert.InRange(await TotalDuration(recovered!, "*.mp4"), bufferSeconds - 2, bufferSeconds + 2);
+        Assert.Empty(DirectoriesManager.EnumerateUnfinishedBuffers(root));
+    }
+
+    [FfmpegFact]
+    public void Buffers_of_the_original_recorder_are_not_recovered()
+    {
+        using var dir = new TempDir();
+        var buffer = Directory.CreateDirectory(dir.Combine("chan_2025-01-01", "buffer_10_00"));
+        File.WriteAllBytes(Path.Combine(buffer.FullName, "buffer0.ts"), [1, 2, 3]);   // no marker file
+
+        Assert.Empty(DirectoriesManager.EnumerateUnfinishedBuffers(dir.Path));
+
+        BufferState.Write(buffer.FullName, BufferState.Recording);
+        Assert.Single(DirectoriesManager.EnumerateUnfinishedBuffers(dir.Path));
     }
 
     [FfmpegFact]
@@ -206,8 +342,8 @@ public class PipelineTests
     {
         var result = await EncoderDetector.DetectAsync(TestLog.Silent, CancellationToken.None);
 
-        Assert.Contains(result.Encoder, new[] { "hevc_nvenc", "hevc_amf", "hevc_vaapi", "hevc_qsv", "libx264" });
-        Assert.All(result.Working, w => Assert.StartsWith("hevc_", w));
+        Assert.Contains(result.Encoder, EncoderDetector.Candidates().Append("libx264"));
+        Assert.All(result.Working, w => Assert.Contains(w, EncoderDetector.Candidates()));
         Assert.Equal(result.Working.FirstOrDefault() ?? "libx264", result.Encoder);
     }
 

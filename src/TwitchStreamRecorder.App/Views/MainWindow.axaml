@@ -194,7 +194,15 @@
     <Border IsVisible="{Binding IsExiting}" Background="#C016141C">
       <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="12">
         <ProgressBar IsIndeterminate="True" Width="220" Foreground="{DynamicResource AccentBrand}" />
-        <TextBlock Text="Завершение работы…" HorizontalAlignment="Center" />
+        <TextBlock Text="{Binding ExitingText}" HorizontalAlignment="Center" TextWrapping="Wrap" MaxWidth="420" TextAlignment="Center" />
+        <ItemsControl ItemsSource="{Binding Activities}" IsVisible="{Binding CanAbortExit}" HorizontalAlignment="Center" MaxWidth="420">
+          <ItemsControl.ItemTemplate>
+            <DataTemplate x:DataType="vm:ActivityViewModel">
+              <TextBlock Classes="hint" Text="{Binding Text}" TextWrapping="Wrap" TextAlignment="Center" />
+            </DataTemplate>
+          </ItemsControl.ItemTemplate>
+        </ItemsControl>
+        <Button Content="Прервать" Command="{Binding AbortExitCommand}" IsVisible="{Binding CanAbortExit}" HorizontalAlignment="Center" />
       </StackPanel>
     </Border>
   </Panel>

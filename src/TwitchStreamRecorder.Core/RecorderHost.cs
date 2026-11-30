@@ -45,6 +45,7 @@ public sealed class RecorderHost : IAsyncDisposable
     private RecorderStatus _status = RecorderStatus.Stopped;
     private CancellationTokenSource? _runCts;
     private Task? _runTask;
+    private volatile Session? _session;
 
     public RecorderHost(HostPaths paths, RecorderHostOptions? options = null)
     {
@@ -128,6 +129,25 @@ public sealed class RecorderHost : IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// Stops after finishing the work in progress: a running recording is ended (what was captured is transcoded
+    /// and saved to disk, but not published), post-processing of finished streams completes as usual.
+    /// <see cref="StopAsync"/> called meanwhile aborts it.
+    /// </summary>
+    public async Task FinishAndStopAsync()
+    {
+        var session = _session;
+        var run = _runTask;
+        if (session != null && run is { IsCompleted: false })
+        {
+            UpdateStatus(s => s.State == RecorderState.Faulted ? s : s with { State = RecorderState.Stopping });
+            session.RequestFinish();
+            try { await run; } catch { /* reported through status */ }
+        }
+
+        await StopAsync();
+    }
+
     public async Task RestartAsync()
     {
         await StopAsync();
@@ -162,6 +182,7 @@ public sealed class RecorderHost : IAsyncDisposable
         }
 
         var session = new Session(this, settings, ct);
+        _session = session;
         try
         {
             await session.RunAsync();
@@ -178,9 +199,44 @@ public sealed class RecorderHost : IAsyncDisposable
         }
         finally
         {
+            _session = null;
             await session.DisposeAsync();
             _activities.Clear();
         }
+    }
+
+    /// <summary>
+    /// Transcodes one interrupted recording from its buffer files into a finished result folder (disk only).
+    /// </summary>
+    /// <returns>The finished folder, or null when it failed.</returns>
+    internal static async Task<string?> RecoverBufferAsync(DirectoryInfo buffer, string? oldResult, ILogger logger, IActivitySink activity,
+                                                           TranscoderOptions options, Result720Cleaner cleaner720, CancellationToken ct)
+    {
+        // An interrupted result folder holds only intermediate files of that run: start over from the buffer.
+        if (oldResult != null && Directory.Exists(oldResult)
+            && Path.GetFileName(oldResult).StartsWith("result_", StringComparison.Ordinal)
+            && !Path.GetFileName(oldResult).Contains("_FINISHED", StringComparison.Ordinal))
+        {
+            Directory.Delete(oldResult, recursive: true);
+        }
+
+        var files = buffer.EnumerateFiles("buffer*.ts")
+            .Where(f => f.Length > 0)
+            .OrderBy(f => int.TryParse(Path.GetFileNameWithoutExtension(f.Name).AsSpan("buffer".Length), out var n) ? n : int.MaxValue)
+            .Select(f => f.FullName)
+            .ToList();
+        if (files.Count == 0) return null;
+
+        logger.ForContext("Source", "Main").Information("Восстановление записи {Dir} ({Count} буфер-файл(ов))...", buffer.FullName, files.Count);
+
+        using var queue = new BlockingCollection<string>();
+        foreach (var f in files) queue.Add(f);
+        queue.CompleteAdding();
+
+        var transcoder = new TranscoderService(logger, new StreamState(), activity, options with { Publish = false, Upload720p = false });
+        transcoder.SetBufferQueue(queue, BufferSize);
+        await transcoder.StartTranscoding(buffer.Parent!.FullName, null, cleaner720, ct);
+        return transcoder.LastResultDirectory;
     }
 
     private void Fault(string error) =>
@@ -209,6 +265,7 @@ public sealed class RecorderHost : IAsyncDisposable
     {
         private readonly RecorderHost _host;
         private readonly RecorderSettings _cfg;
+        private readonly CancellationTokenSource _sessionCts;
         private readonly CancellationToken _ct;
         private readonly Logger _logger;
         private readonly HttpClient _http = new();
@@ -217,6 +274,18 @@ public sealed class RecorderHost : IAsyncDisposable
         private readonly TelegramBotClient? _tgBot;
         private readonly string _outputRoot;
         private string _encoder = EncoderDetector.CpuEncoder;
+        private string _encoder720p = EncoderDetector.CpuEncoder;
+
+        private readonly TaskCompletionSource _finishRequested = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private volatile bool _finishing;
+        private readonly ConcurrentBag<Task> _pipelineTasks = [];
+        private RecorderService? _activeRecorder;
+        private Task? _activeRecordingTask;
+        private readonly List<TranscoderService> _activeTranscoders = [];
+        private Func<CancellationToken, Task<bool>>? _isChannelLive;
+
+        /// <summary>Ends the run after the work in progress is finished (see <see cref="RecorderHost.FinishAndStopAsync"/>).</summary>
+        public void RequestFinish() => _finishRequested.TrySetResult();
 
         private TelegramChannelService? _tgChannel;
         private Result720Cleaner? _result720Cleaner;
@@ -239,7 +308,9 @@ public sealed class RecorderHost : IAsyncDisposable
         {
             _host = host;
             _cfg = cfg;
-            _ct = ct;
+            // Own token: background work (cleaners, recovery) ends with the session even when it faulted.
+            _sessionCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            _ct = _sessionCts.Token;
             _outputRoot = host._paths.ResolveOutputDirectory(cfg);
 
             if (!string.IsNullOrWhiteSpace(cfg.TelegramBotToken) && (cfg.IsTelegramEnabled || cfg.TelegramLogChatId != 0))
@@ -253,12 +324,20 @@ public sealed class RecorderHost : IAsyncDisposable
         }
 
         private TranscoderOptions TranscoderOptions =>
-            new(_encoder, _cfg.SegmentMinutes, _cfg.IsTelegramEnabled, _cfg.IsTelegramEnabled && _cfg.Upload720p);
+            new(_encoder, _cfg.SegmentMinutes, _cfg.IsTelegramEnabled, _cfg.IsTelegramEnabled && _cfg.Upload720p,
+                Encoder720p: _encoder720p, Presets: _cfg.EncoderArgs, Presets720p: _cfg.EncoderArgs720p);
 
         private RecorderService NewRecorder() =>
             new(_logger, _stream, _outputRoot, (long)(_cfg.MinFreeSpaceGb * 1024 * 1024 * 1024), _cfg.StreamQuality);
 
-        private TranscoderService NewTranscoder() => new(_logger, _stream, _host._activities, TranscoderOptions);
+        private TranscoderService NewTranscoder()
+        {
+            var t = new TranscoderService(_logger, _stream, _host._activities, TranscoderOptions);
+            lock (_activeTranscoders) _activeTranscoders.Add(t);
+            return t;
+        }
+
+        private void Track(Task task) => _pipelineTasks.Add(task);
 
         public async Task RunAsync()
         {
@@ -275,24 +354,39 @@ public sealed class RecorderHost : IAsyncDisposable
                 GlobalFFOptions.Configure(new FFOptions { BinaryFolder = Path.GetDirectoryName(ffprobe)! });
 
             // ---- video encoder: detect the best one for this machine, or use the configured one ---
-            IReadOnlyList<string> gpus = [];
-            if (_cfg.VideoEncoder is "" or "auto")
+            bool autoMain = _cfg.VideoEncoder is "" or "auto";
+            bool auto720 = _cfg.Encoder720p is "" or "auto";
+            bool need720 = _cfg.IsTelegramEnabled && _cfg.Upload720p;
+
+            IReadOnlyList<string> gpus;
+            if (autoMain || (need720 && auto720))
             {
                 var detection = await EncoderDetector.DetectAsync(_logger, _ct);
-                _encoder = detection.Encoder;
+                _encoder = autoMain ? detection.Encoder : _cfg.VideoEncoder;
+                _encoder720p = auto720 ? EncoderDetector.Pick720pEncoder(_encoder, detection.Working) : _cfg.Encoder720p;
                 gpus = detection.Gpus;
             }
             else
             {
                 _encoder = _cfg.VideoEncoder;
+                _encoder720p = auto720 ? EncoderDetector.CpuEncoder : _cfg.Encoder720p;
                 gpus = await EncoderDetector.ListGpusAsync(_ct);
             }
 
-            Log.Information("Видеокодек: {Encoder} ({Name})", _encoder, EncoderDetector.Describe(_encoder));
+            Log.Information("Видеокодек: {Encoder} ({Name}), пресет: {Preset}", _encoder, EncoderDetector.Describe(_encoder),
+                            EncoderPresets.Resolve(_encoder, _cfg.EncoderArgs, p720: false));
+            if (need720)
+                Log.Information("Видеокодек для 720p: {Encoder}, пресет: {Preset}", _encoder720p,
+                                EncoderPresets.Resolve(_encoder720p, _cfg.EncoderArgs720p, p720: true));
             _host.UpdateStatus(s => s with { Encoder = EncoderDetector.Describe(_encoder), Gpus = gpus });
 
             _recorder = NewRecorder();
             _transcoder = NewTranscoder();
+            _result720Cleaner = new Result720Cleaner(_outputRoot, TimeSpan.FromHours(_cfg.Result720RetentionHours), _logger);
+
+            // ---- recordings interrupted by a crash / aborted stop --------------------------------
+            if (_cfg.RecoverUnfinishedSessions)
+                Track(RecoverUnfinishedAsync(DirectoriesManager.EnumerateUnfinishedBuffers(_outputRoot).ToList()));
 
             // ---- Twitch auth -----------------------------------------------------------------
             var api = new TwitchAPI();
@@ -317,6 +411,12 @@ public sealed class RecorderHost : IAsyncDisposable
 
             _eventSubscribe = new TwitchEventSubscribeManager(api, _ws, _cfg, channelId, _token, _logger);
 
+            _isChannelLive = async _ =>
+            {
+                var live = await api.Helix.Streams.GetStreamsAsync(userIds: [channelId]);
+                return live.Streams.Length > 0;
+            };
+
             // ---- Telegram --------------------------------------------------------------------
             if (_cfg.IsTelegramEnabled && _tgBot != null)
             {
@@ -326,7 +426,7 @@ public sealed class RecorderHost : IAsyncDisposable
                 _tgChannel = new TelegramChannelService(
                     new TelegramOptions(_cfg.TelegramChannelId, _cfg.TelegramChannelChatId, _cfg.TelegramApiId, _cfg.TelegramApiHash,
                                         _host._paths.DataDirectory, string.IsNullOrWhiteSpace(_cfg.TelegramPreviewVideo) ? null : _cfg.TelegramPreviewVideo),
-                    _tgBot, new HeadlineTelegramMessageBuilder(links, liveUrl), _host._activities, _logger);
+                    _tgBot, new HeadlineTelegramMessageBuilder(links, liveUrl, _cfg.TelegramTemplates, _cfg.ChannelLogin), _host._activities, _logger);
 
                 // Needed to receive updates: join/leave service messages in the discussion group are deleted automatically.
                 await _tgChannel.BotLoginAsync();
@@ -335,8 +435,6 @@ public sealed class RecorderHost : IAsyncDisposable
             {
                 Log.Information("Публикация в Telegram отключена – записи только сохраняются на диск.");
             }
-
-            _result720Cleaner = new Result720Cleaner(_outputRoot, TimeSpan.FromHours(_cfg.Result720RetentionHours), _logger);
 
             var twitchLink = $"twitch.tv/{_cfg.ChannelLogin}";
 
@@ -347,7 +445,7 @@ public sealed class RecorderHost : IAsyncDisposable
                 await _eventSubscribe.SubscribeStreamStatusAsync(_ct);
                 _host.UpdateStatus(s => s.State == RecorderState.Starting ? s with { State = RecorderState.Waiting } : s);
 
-                if (!_stream.IsLive)
+                if (!_stream.IsLive && !_finishing)
                     await CheckLiveAndStartAsync(api, twitchLink, channelId);
             };
 
@@ -374,7 +472,7 @@ public sealed class RecorderHost : IAsyncDisposable
 
             _ws.StreamOnline += async (_, _) =>
             {
-                if (_stream.IsLive) return;
+                if (_stream.IsLive || _finishing) return;
 
                 Log.Information("================================================================================\nСтрим запущен, начало записи...");
                 await StartSessionAsync(api, twitchLink, channelId);
@@ -385,7 +483,12 @@ public sealed class RecorderHost : IAsyncDisposable
                 _stream.IsLive = false;
                 Log.Information("Стрим завершён.");
 
-                _host.UpdateStatus(s => s with { State = RecorderState.Waiting, IsLive = false, LiveSince = null });
+                _host.UpdateStatus(s => s with
+                {
+                    State = _finishing || s.State == RecorderState.Stopping ? RecorderState.Stopping : RecorderState.Waiting,
+                    IsLive = false,
+                    LiveSince = null
+                });
 
                 // Fresh pipeline objects for the next stream; the finishing ones keep their own references.
                 _pendingBufferCopies = new ConcurrentQueue<Task>();
@@ -425,13 +528,74 @@ public sealed class RecorderHost : IAsyncDisposable
             }
 
             // ---- run until stopped -----------------------------------------------------------
-            try
-            {
-                await Task.Delay(Timeout.Infinite, _ct);
-            }
-            catch (OperationCanceledException) { }
+            await Task.WhenAny(Task.Delay(Timeout.Infinite, _ct), _finishRequested.Task);
+
+            if (!_ct.IsCancellationRequested)
+                await FinishPendingWorkAsync();
 
             await ShutdownAsync();
+        }
+
+        /// <summary>
+        /// Graceful stop: ends a running recording (the captured part is processed and saved, not published) and
+        /// waits for all processing to complete. Cancelling the run token aborts the wait.
+        /// </summary>
+        private async Task FinishPendingWorkAsync()
+        {
+            _finishing = true;
+            Log.Information("Остановка с завершением обработки записанного...");
+
+            if (_activeRecorder != null && _activeRecordingTask is { IsCompleted: false })
+            {
+                lock (_activeTranscoders)
+                    foreach (var t in _activeTranscoders) t.SuppressPublish = true;
+                _activeRecorder.StopRecording();
+            }
+
+            try
+            {
+                await Task.WhenAll(_pipelineTasks.Where(t => !t.IsCompleted)).WaitAsync(_ct);
+                Log.Information("Обработка завершена.");
+            }
+            catch (OperationCanceledException) { Log.Warning("Обработка прервана."); }
+            catch (Exception ex) { Log.Error(ex, "Ошибка при завершении обработки."); }
+        }
+
+        /// <summary>
+        /// Transcodes recordings whose processing was interrupted (crash, power loss, aborted stop) from their buffer
+        /// files and saves them to disk. One at a time, and only while no stream is being recorded, so a weak machine
+        /// is not overloaded.
+        /// </summary>
+        private async Task RecoverUnfinishedAsync(List<(DirectoryInfo Buffer, string? ResultDirectory)> unfinished)
+        {
+            if (unfinished.Count == 0) return;
+
+            Log.Information("Найдено незавершённых записей: {Count}. Они будут обработаны из буфер-файлов.", unfinished.Count);
+
+            foreach (var (buffer, oldResult) in unfinished)
+            {
+                try
+                {
+                    while (_stream.IsLive && !_finishing)
+                        await Task.Delay(TimeSpan.FromSeconds(30), _ct);
+
+                    // A graceful stop finishes the recording being recovered, but does not start the next one.
+                    if (_ct.IsCancellationRequested || _finishing) break;
+
+                    var result = await RecoverBufferAsync(buffer, oldResult, _logger,
+                        new PrefixedActivitySink(_host._activities, "recover:", "Восстановление: "), TranscoderOptions, _result720Cleaner!, _ct);
+
+                    if (result != null)
+                        Log.Information("Запись восстановлена: {Dir}.", result);
+                    else
+                        Log.Error("Не удалось восстановить запись {Dir} – подробности выше.", buffer.FullName);
+                }
+                catch (OperationCanceledException) { break; }
+                catch (Exception ex)
+                {
+                    Log.Error(ex, "Не удалось восстановить запись {Dir}.", buffer.FullName);
+                }
+            }
         }
 
         private async Task StartSessionAsync(TwitchAPI api, string twitchLink, string channelId)
@@ -453,8 +617,20 @@ public sealed class RecorderHost : IAsyncDisposable
                 CurrentSession = sessionDirectory
             });
 
-            _recordingTask = Task.Run(() => recorder.StartRecording(twitchLink, sessionDirectory, _tgChannel, () => _cfg.UserToken, _ct));
+            TimeSpan? limit = _cfg.MaxRecordingMinutes > 0 ? TimeSpan.FromMinutes(_cfg.MaxRecordingMinutes) : null;
+
+            _activeRecorder = recorder;
+            _recordingTask = _activeRecordingTask = Task.Run(async () =>
+            {
+                await recorder.StartRecording(twitchLink, sessionDirectory, _tgChannel, () => _cfg.UserToken, _ct, _isChannelLive, limit);
+
+                // The length limit ends the recording while the stream goes on: no longer "recording".
+                if (recorder.LimitReached)
+                    _host.UpdateStatus(s => s.State == RecorderState.Recording ? s with { State = RecorderState.Waiting } : s);
+            });
             _transcodingTask = Task.Run(() => transcoder.StartTranscoding(sessionDirectory, _tgChannel, _result720Cleaner!, _ct));
+            Track(_recordingTask);
+            Track(_transcodingTask);
 
             if (_channelUpdHandler == null)
             {
@@ -585,13 +761,21 @@ public sealed class RecorderHost : IAsyncDisposable
                 try { await t.WaitAsync(TimeSpan.FromSeconds(10)); } catch { /* best effort */ }
             }
 
-            await KillProcessAsync(_recorder.StreamlinkProc);
-            _recorder.StreamlinkProc = null;
+            foreach (var recorder in new[] { _recorder, _activeRecorder }.OfType<RecorderService>().Distinct())
+            {
+                await KillProcessAsync(recorder.StreamlinkProc);
+                recorder.StreamlinkProc = null;
+            }
 
-            await KillProcessAsync(_transcoder.FfmpegProc);
-            _transcoder.FfmpegProc = null;
-            await KillProcessAsync(_transcoder.FfmpegProc720);
-            _transcoder.FfmpegProc720 = null;
+            List<TranscoderService> transcoders;
+            lock (_activeTranscoders) transcoders = _activeTranscoders.ToList();
+            foreach (var transcoder in transcoders)
+            {
+                await KillProcessAsync(transcoder.FfmpegProc);
+                transcoder.FfmpegProc = null;
+                await KillProcessAsync(transcoder.FfmpegProc720);
+                transcoder.FfmpegProc720 = null;
+            }
 
             if (_eventSubscribe != null)
             {
@@ -630,6 +814,8 @@ public sealed class RecorderHost : IAsyncDisposable
 
         public async ValueTask DisposeAsync()
         {
+            try { _sessionCts.Cancel(); } catch (ObjectDisposedException) { }
+
             if (_tgChannel != null)
             {
                 try { await _tgChannel.DisposeAsync(); } catch (Exception ex) { Log.Debug(ex, "Telegram dispose failed."); }
@@ -682,4 +868,11 @@ public sealed class RecorderHost : IAsyncDisposable
             publish([]);
         }
     }
+}
+
+/// <summary>Reports activities under separate keys and with a text prefix (e.g. recovery next to live work).</summary>
+internal sealed class PrefixedActivitySink(IActivitySink inner, string keyPrefix, string textPrefix) : IActivitySink
+{
+    public void Report(string key, string? text, double? progress = null, TimeSpan? eta = null) =>
+        inner.Report(keyPrefix + key, text == null ? null : textPrefix + text, progress, eta);
 }

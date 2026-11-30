@@ -1,5 +1,6 @@
 using System.Text.RegularExpressions;
 using Serilog;
+using TwitchStreamRecorder.Core.Recording;
 
 namespace TwitchStreamRecorder.Core.Platform;
 
@@ -13,7 +14,8 @@ public sealed record EncoderDetection(string Encoder, string Description, IReadO
 /// Picks the best video encoder for this machine. Every hardware encoder candidate is verified with a
 /// short test encode through the installed FFmpeg, so the choice reflects what actually works
 /// (GPU present + driver + FFmpeg build), not just which GPU is installed.
-/// Preference: NVIDIA NVENC → AMD (AMF on Windows, VAAPI on Linux) → Intel Quick Sync → CPU (x264).
+/// Preference: HEVC on the GPU (NVIDIA NVENC → AMD AMF on Windows / VAAPI on Linux → Intel Quick Sync), then
+/// H.264 on the GPU in the same order (older GPUs, e.g. AMD GCN 1.0, only encode H.264), then the CPU (x264).
 /// </summary>
 public static partial class EncoderDetector
 {
@@ -28,17 +30,33 @@ public static partial class EncoderDetector
         "hevc_amf" => "AMD AMF (HEVC)",
         "hevc_vaapi" => "VAAPI (HEVC)",
         "hevc_qsv" => "Intel Quick Sync (HEVC)",
+        "h264_nvenc" => "NVIDIA NVENC (H.264)",
+        "h264_amf" => "AMD AMF (H.264)",
+        "h264_vaapi" => "VAAPI (H.264)",
+        "h264_qsv" => "Intel Quick Sync (H.264)",
         "libx265" => "CPU x265 (HEVC)",
         "copy" => "Без перекодирования",
         _ => "CPU x264 (H.264)"
     };
 
-    private static IEnumerable<string> Candidates()
+    /// <summary>Hardware encoders worth testing on this OS, in order of preference.</summary>
+    public static IEnumerable<string> Candidates()
     {
-        yield return "hevc_nvenc";
-        if (OperatingSystem.IsWindows()) yield return "hevc_amf";
-        if (OperatingSystem.IsLinux() && VaapiDevice() != null) yield return "hevc_vaapi";
-        yield return "hevc_qsv";
+        foreach (var codec in new[] { "hevc", "h264" })
+        {
+            yield return codec + "_nvenc";
+            if (OperatingSystem.IsWindows()) yield return codec + "_amf";
+            if (OperatingSystem.IsLinux() && VaapiDevice() != null) yield return codec + "_vaapi";
+            yield return codec + "_qsv";
+        }
+    }
+
+    /// <summary>Encoder for the 720p copy: the H.264 encoder of the detected GPU when it works, otherwise x264.</summary>
+    public static string Pick720pEncoder(string mainEncoder, IReadOnlyList<string> working)
+    {
+        var twin = EncoderPresets.H264Twin(mainEncoder);
+        if (twin != CpuEncoder && working.Contains(twin)) return twin;
+        return working.FirstOrDefault(w => w.StartsWith("h264_", StringComparison.Ordinal)) ?? CpuEncoder;
     }
 
     /// <summary>First DRM render node, needed by VAAPI on Linux.</summary>
@@ -92,12 +110,13 @@ public static partial class EncoderDetector
     {
         var args = new List<string> { "-hide_banner", "-loglevel", "error" };
 
-        if (encoder == "hevc_vaapi")
+        bool vaapi = encoder.EndsWith("_vaapi", StringComparison.Ordinal);
+        if (vaapi)
             args.AddRange(["-vaapi_device", VaapiDevice()!]);
 
         args.AddRange(["-f", "lavfi", "-i", "testsrc2=size=640x360:rate=30:duration=0.5"]);
 
-        if (encoder == "hevc_vaapi")
+        if (vaapi)
             args.AddRange(["-vf", "format=nv12,hwupload"]);
         else
             args.AddRange(["-pix_fmt", "yuv420p"]);

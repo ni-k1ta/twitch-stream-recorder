@@ -73,7 +73,7 @@ public sealed partial class MainViewModel : ObservableObject
         StateText = StatusText.Title(s);
         StateBrush = StatusText.Color(s.State);
         IsRunning = s.State is RecorderState.Starting or RecorderState.Waiting or RecorderState.Recording;
-        ToggleText = IsRunning ? "Остановить" : "Запустить";
+        ToggleText = s.State == RecorderState.Stopping ? "Прервать" : IsRunning ? "Остановить" : "Запустить";
         ChannelText = string.IsNullOrEmpty(s.Channel) ? "" : $"twitch.tv/{s.Channel}";
 
         HasError = s.State == RecorderState.Faulted && !string.IsNullOrEmpty(s.Error);
@@ -109,9 +109,10 @@ public sealed partial class MainViewModel : ObservableObject
             RecorderState.Recording when s.LiveSince is { } since =>
                 ($"Идёт запись • {StatusText.Duration(DateTimeOffset.Now - since)}", "Стрим в эфире, запись и перекодирование выполняются в реальном времени"),
             RecorderState.Recording => ("Идёт запись", ""),
+            RecorderState.Waiting when s.IsLive => ("Стрим идёт, запись остановлена", "Достигнута максимальная длительность записи. Следующая запись начнётся со следующим эфиром"),
             RecorderState.Waiting => ("Ожидание стрима", "Запись начнётся автоматически, как только канал выйдет в эфир"),
             RecorderState.Starting => ("Запуск…", "Проверка программ, вход в Twitch и подключение к событиям канала"),
-            RecorderState.Stopping => ("Остановка…", "Завершение текущих задач"),
+            RecorderState.Stopping => ("Остановка…", "Завершение обработки записанного. «Прервать» – остановить сразу"),
             RecorderState.Faulted => ("Запись остановлена из-за ошибки", "Исправьте проблему и запустите снова"),
             _ => ("Запись не запущена", "Нажмите «Запустить», чтобы ждать эфир и записывать его")
         };
@@ -229,12 +230,23 @@ public sealed partial class MainViewModel : ObservableObject
     [RelayCommand]
     private async Task ToggleRecorder()
     {
+        if (_status.State == RecorderState.Stopping)
+        {
+            await _app.Host.StopAsync();   // "Прервать" while finishing
+            return;
+        }
+
         if (_app.Host.IsRunning)
         {
-            if (_status.IsLive && !await Dialogs.ConfirmAsync("Остановить запись?",
-                    "Сейчас идёт запись стрима. Если остановить её, текущая запись будет прервана, а публикация в Telegram – отменена.",
-                    "Остановить", "Отмена"))
+            if (IsBusy(_status))
+            {
+                var finish = await Dialogs.AskStopModeAsync(_status.State == RecorderState.Recording, "Остановить запись?");
+                if (finish == null) return;
+
+                if (finish == true) await _app.Host.FinishAndStopAsync();
+                else await _app.Host.StopAsync();
                 return;
+            }
 
             await _app.Host.StopAsync();
         }
@@ -275,5 +287,19 @@ public sealed partial class MainViewModel : ObservableObject
     [RelayCommand]
     private Task Exit() => _app.ExitAsync();
 
-    public void ShowExitingOverlay() => IsExiting = true;
+    public void ShowExitingOverlay(string text)
+    {
+        ExitingText = text;
+        IsExiting = true;
+    }
+
+    [ObservableProperty] private string _exitingText = "Завершение работы…";
+    [ObservableProperty] private bool _canAbortExit;
+
+    [RelayCommand]
+    private Task AbortExit() => _app.Host.StopAsync();
+
+    /// <summary>A stream is being recorded, or a recording is being processed / uploaded.</summary>
+    public static bool IsBusy(RecorderStatus s) =>
+        s.State == RecorderState.Recording || s.Activities.Count > 0;
 }

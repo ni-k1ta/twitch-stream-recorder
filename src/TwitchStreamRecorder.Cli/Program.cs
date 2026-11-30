@@ -58,11 +58,22 @@ host.StatusChanged += s =>
         stopped.TrySetResult();
 };
 
+// Ctrl+C: stop recording and finish processing what was recorded; second Ctrl+C: abort right away.
+// SIGTERM (systemd stop) aborts; unfinished recordings can be processed on the next start (RecoverUnfinishedSessions).
+int interrupts = 0;
 Console.CancelKeyPress += (_, e) =>
 {
     e.Cancel = true;
-    Console.WriteLine("Stopping (finishing pending work)...");
-    _ = host.StopAsync();
+    if (Interlocked.Increment(ref interrupts) == 1)
+    {
+        Console.WriteLine("Stopping: finishing processing of the recording... (press Ctrl+C again to abort)");
+        _ = host.FinishAndStopAsync();
+    }
+    else
+    {
+        Console.WriteLine("Aborting...");
+        _ = host.StopAsync();
+    }
 };
 
 AppDomain.CurrentDomain.ProcessExit += (_, _) => host.StopAsync().Wait(TimeSpan.FromSeconds(20));

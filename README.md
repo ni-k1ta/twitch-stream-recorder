@@ -10,9 +10,10 @@ Automatically records a Twitch channel whenever it goes live, transcodes the rec
 ## Features
 
 - **Live detection** — Twitch EventSub (WebSocket) `stream.online` / `stream.offline` / `channel.update`; also picks up a stream that is already live on start.
-- **Recording** — [Streamlink](https://streamlink.github.io/) captures the preferred quality and pipes it into FFmpeg; Streamlink crashes are survived without losing the recorded part.
-- **Hardware-aware transcoding** — the best encoder for the machine is detected automatically by test-encoding with every candidate: NVIDIA NVENC → AMD (AMF on Windows, VAAPI on Linux) → Intel Quick Sync → CPU (x264). Falls back to the CPU if the GPU encoder fails mid-stream.
-- **Telegram publishing** (optional) — a "stream is live" post with title and category (kept up to date), the full-quality VOD in the channel and a 720p copy as a reply in the discussion group, with thumbnails. Files over Telegram's 2 GB limit are split automatically.
+- **Recording** — [Streamlink](https://streamlink.github.io/) writes the stream to a buffer file at network speed; FFmpeg transcodes from that buffer as fast as the machine allows, so a slow PC falls behind but never loses footage. Streamlink crashes and network outages are survived (when Streamlink gives up but Twitch still reports the channel live, recording resumes). Optional limit of the recording length.
+- **Hardware-aware transcoding** — the best encoder for the machine is detected automatically by test-encoding with every candidate: HEVC on the GPU (NVIDIA NVENC → AMD AMF on Windows / VAAPI on Linux → Intel Quick Sync), then H.264 on the GPU (older GPUs), then the CPU (x264). Falls back to the CPU if the GPU encoder fails mid-stream. Quality presets are editable per encoder, as fields or as a raw FFmpeg options string.
+- **Crash-safe** — live transcoding writes Matroska, which stays readable if the process is killed; it is remuxed to MP4 afterwards. Stopping offers to finish processing what was recorded, and recordings interrupted by a crash or power loss can be processed on the next start.
+- **Telegram publishing** (optional) — a "stream is live" post with title and category (kept up to date; its text is a Markdown template per stage), the full-quality VOD in the channel and a 720p copy as a reply in the discussion group, with thumbnails. Files over Telegram's 2 GB limit are split automatically.
 - **Desktop app** — live status, transcoding/upload progress, log viewer, recording history, settings UI, Twitch sign-in with a device code, tray icon, run at login.
 - **Headless mode** — the same recorder as a console program, e.g. as a systemd service.
 - **Housekeeping** — retention-based cleanup of raw captures, recordings and logs; a disk space guard during recordings.
@@ -51,7 +52,9 @@ Copy [`recorder.example.json`](recorder.example.json) to `recorder.json` next to
 ./twitch-stream-recorder --config /etc/twitch-recorder/recorder.json
 ```
 
-Logs, recordings and Telegram session data are stored next to the config file. Stop with `Ctrl+C` / `SIGTERM` — pending work is finished, child processes are terminated and EventSub subscriptions removed.
+Logs, recordings and Telegram session data are stored next to the config file.
+
+Stopping: `Ctrl+C` ends a running recording and finishes processing what was recorded (press it again to abort). `SIGTERM` (e.g. `systemctl stop`) aborts right away; with `RecoverUnfinishedSessions` the interrupted recording is processed on the next start. Either way child processes are terminated and EventSub subscriptions removed.
 
 Example systemd unit:
 
@@ -79,16 +82,32 @@ Both modes use the same settings (the desktop app edits them in its UI). See [`r
 | `TelegramChannelId`, `TelegramChannelChatId` | Channel and its discussion group (720p replies) |
 | `TelegramLogChatId` | Chat for error notifications; `0` disables |
 | `TelegramPreviewVideo` | Video for the "stream is live" post; empty = Twitch thumbnail |
+| `TelegramTemplates` | Markdown templates of the post: `Live`, `Ended`, `Uploaded`, `Final` (see below); empty = built-in text |
 | `SocialLinks` | Links appended to posts, in order; `Twitch` is also used for the headline link |
 | `Upload720p` | Encode and post a 720p copy |
 | `OutputDirectory` | Recordings folder |
 | `StreamQuality` | Streamlink stream selector, e.g. `1080p,best,720p` |
-| `VideoEncoder` | `auto` (detect) or `hevc_nvenc`, `hevc_amf`, `hevc_vaapi`, `hevc_qsv`, `libx264`, `libx265`, `copy` |
-| `SegmentMinutes` | Length of one output file |
+| `VideoEncoder` | `auto` (detect) or `hevc_nvenc`, `hevc_amf`, `hevc_vaapi`, `hevc_qsv`, `h264_nvenc`, `h264_amf`, `h264_vaapi`, `h264_qsv`, `libx264`, `libx265`, `copy` |
+| `Encoder720p` | Encoder of the 720p copy: `auto` (H.264 on the detected GPU, else `libx264`) or one of the H.264 encoders |
+| `EncoderArgs`, `EncoderArgs720p` | Custom quality presets per encoder — the FFmpeg options after `-c:v`, e.g. `{ "libx264": "-preset faster -crf 23" }` |
+| `SegmentMinutes` | The recording is saved in files of this length (does not limit the recording) |
+| `MaxRecordingMinutes` | Stop recording a stream after this many minutes; `0` = until the stream ends |
+| `RecoverUnfinishedSessions` | On start, process recordings interrupted by a crash, power loss or an aborted stop (saved to disk only) |
 | `*RetentionDays/Hours`, `MinFreeSpaceGb` | Cleanup and disk guard |
 | `FfmpegPath`, `StreamlinkPath`, `AutoInstallTools`, `AutoUpdateTools` | External tools |
 
 > The settings file contains secrets — never commit it.
+
+### Post templates
+
+The headline post is one message that is edited as the stream progresses; each stage has its own template. Templates use Telegram's [Rich Markdown](https://core.telegram.org/bots/api#formatting-options) syntax, limited to what Telegram allows in media captions:
+
+```
+**bold**  *italic*  <u>underline</u>  ~~strikethrough~~  ||spoiler||  `code`  [text](https://url)
+> quote line      <blockquote expandable>collapsible quote</blockquote>      \* = literal character
+```
+
+Placeholders: `{titles}` / `{categories}` (all titles / categories of the stream, one per line), `{title}`, `{category}` (current), `{date}`, `{link}` (stream link), `{links}` (`SocialLinks` joined with ` ⬩ `), `{channel}`. Inserted values are escaped, so titles with `*` or `_` are shown as typed. Posts with a preview are captions and are limited to 1024 characters.
 
 ## Output
 
@@ -96,6 +115,7 @@ Both modes use the same settings (the desktop app edits them in its UI). See [`r
 <output>/<login>_YYYY-MM-DD/
     buffer_HH_mm/buffer0.ts ...            raw capture (removed after BufferRetentionDays)
     result_HH_mm_FINISHED/rec000_*.mp4     transcoded VOD (removed after ResultRetentionDays)
+    result_HH_mm/rec000_*.temp.mkv         while transcoding (playable even if interrupted)
 ```
 
 Only folders matching this pattern are ever cleaned up, so the output folder can be shared with other files.

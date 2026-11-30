@@ -16,6 +16,12 @@
   "TelegramLogChatId": 0,
   "TelegramPreviewVideo": "",               // empty = Twitch stream thumbnail
   "Upload720p": true,
+  "TelegramTemplates": {                    // Markdown templates of the channel post; null = built-in text
+    "Live": null,                           // e.g. "🔴 **{title}**\n{categories}\n[Watch]({link})\n{links}"
+    "Ended": null,
+    "Uploaded": null,
+    "Final": null
+  },
   "SocialLinks": {
     "Twitch": "https://www.twitch.tv/<login>",
     "TG": "https://t.me/<channel>"
@@ -24,8 +30,13 @@
   // Recording
   "OutputDirectory": "",                    // empty = next to this file
   "StreamQuality": "1080p,best,720p",
-  "VideoEncoder": "auto",                   // auto | hevc_nvenc | hevc_amf | hevc_vaapi | hevc_qsv | libx264 | libx265 | copy
-  "SegmentMinutes": 60,
+  "VideoEncoder": "auto",                   // auto | hevc_nvenc | hevc_amf | hevc_vaapi | hevc_qsv | h264_nvenc | h264_amf | h264_vaapi | h264_qsv | libx264 | libx265 | copy
+  "Encoder720p": "auto",                    // auto | h264_nvenc | h264_amf | h264_vaapi | h264_qsv | libx264
+  "EncoderArgs": {},                        // custom quality presets, e.g. { "libx264": "-preset faster -crf 23" }
+  "EncoderArgs720p": {},
+  "SegmentMinutes": 60,                     // recording is saved in files of this length (not a limit)
+  "MaxRecordingMinutes": 0,                 // stop recording a stream after N minutes; 0 = until the stream ends
+  "RecoverUnfinishedSessions": false,       // on start, process recordings interrupted by a crash
 
   // Storage
   "BufferRetentionDays": 5,

@@ -6,6 +6,8 @@ using TwitchStreamRecorder.App.Services;
 using TwitchStreamRecorder.Core;
 using TwitchStreamRecorder.Core.Configuration;
 using TwitchStreamRecorder.Core.Platform;
+using TwitchStreamRecorder.Core.Recording;
+using TwitchStreamRecorder.Core.Telegram;
 using TwitchStreamRecorder.Core.Twitch;
 
 namespace TwitchStreamRecorder.App.ViewModels;
@@ -40,21 +42,28 @@ public sealed partial class SettingsViewModel : ObservableObject, IDisposable
         }
 
         var detected = app.Host.Status.Encoder;
+        var hardware = EncoderPresets.All.Select(p => p.Encoder).Where(e => EncoderPresets.IsHardware(e) && AvailableOnThisOs(e)).ToList();
+        var editable = hardware.Concat(["libx264", "libx265"]).ToList();
+
         var options = new List<EncoderOption>
         {
-            new("auto", detected is null ? "Автоматически (по видеокарте)" : $"Автоматически — сейчас: {detected}"),
-            new("hevc_nvenc", EncoderDetector.Describe("hevc_nvenc"))
+            new("auto", detected is null ? "Автоматически (по видеокарте)" : $"Автоматически — сейчас: {detected}")
         };
-        if (OperatingSystem.IsWindows()) options.Add(new("hevc_amf", EncoderDetector.Describe("hevc_amf")));
-        if (OperatingSystem.IsLinux()) options.Add(new("hevc_vaapi", EncoderDetector.Describe("hevc_vaapi")));
-        options.AddRange(
-        [
-            new("hevc_qsv", EncoderDetector.Describe("hevc_qsv")),
-            new("libx264", EncoderDetector.Describe("libx264")),
-            new("libx265", EncoderDetector.Describe("libx265")),
-            new("copy", "Без перекодирования (копия потока)")
-        ]);
+        options.AddRange(editable.Select(e => new EncoderOption(e, EncoderDetector.Describe(e))));
+        options.Add(new("copy", "Без перекодирования (копия потока)"));
         EncoderOptions = options;
+
+        var options720 = new List<EncoderOption> { new("auto", "Автоматически (H.264 на видеокарте, иначе процессор)") };
+        options720.AddRange(EncoderPresets.Encoders720p.Where(AvailableOnThisOs).Select(e => new EncoderOption(e, EncoderDetector.Describe(e))));
+        Encoder720Options = options720;
+
+        // The preset editor starts at the encoder in use: the configured one, or the detected one for "auto".
+        var detectedName = editable.FirstOrDefault(e => EncoderDetector.Describe(e) == detected);
+        var mainInitial = s.VideoEncoder is "auto" or "" or "copy" ? detectedName ?? EncoderDetector.CpuEncoder : s.VideoEncoder;
+        MainPreset = new PresetEditorViewModel(editable, s.EncoderArgs, mainInitial, p720: false);
+
+        var initial720 = s.Encoder720p is "auto" or "" ? EncoderPresets.H264Twin(mainInitial) : s.Encoder720p;
+        Preset720 = new PresetEditorViewModel(EncoderPresets.Encoders720p.Where(AvailableOnThisOs), s.EncoderArgs720p, initial720, p720: true);
 
         // Twitch
         _clientId = s.ClientId;
@@ -80,7 +89,29 @@ public sealed partial class SettingsViewModel : ObservableObject, IDisposable
         _outputDirectory = s.OutputDirectory;
         _streamQuality = s.StreamQuality;
         _selectedEncoder = EncoderOptions.FirstOrDefault(o => o.Value == s.VideoEncoder) ?? EncoderOptions[0];
+        _selectedEncoder720 = Encoder720Options.FirstOrDefault(o => o.Value == s.Encoder720p) ?? Encoder720Options[0];
         _segmentMinutes = s.SegmentMinutes;
+        _limitRecording = s.MaxRecordingMinutes > 0;
+        _maxRecordingMinutes = s.MaxRecordingMinutes > 0 ? s.MaxRecordingMinutes : 240;
+        _recoverUnfinished = s.RecoverUnfinishedSessions;
+
+        // Telegram templates
+        _templateTexts = new Dictionary<string, string>
+        {
+            ["live"] = Or(s.TelegramTemplates.Live, HeadlineTemplates.DefaultLive),
+            ["ended"] = Or(s.TelegramTemplates.Ended, HeadlineTemplates.DefaultEnded),
+            ["uploaded"] = Or(s.TelegramTemplates.Uploaded, HeadlineTemplates.DefaultUploaded),
+            ["final"] = Or(s.TelegramTemplates.Final, HeadlineTemplates.DefaultFinal),
+        };
+        _selectedTemplate = TemplateStages[0];
+        _templateText = _templateTexts["live"];
+        SocialLinks.CollectionChanged += (_, e) =>
+        {
+            foreach (var l in e.NewItems?.OfType<SocialLinkViewModel>() ?? []) l.PropertyChanged += (_, _) => UpdatePreview();
+            UpdatePreview();
+        };
+        foreach (var l in SocialLinks) l.PropertyChanged += (_, _) => UpdatePreview();
+        UpdatePreview();
 
         // Storage
         _bufferRetentionDays = (decimal)s.BufferRetentionDays;
@@ -206,14 +237,111 @@ public sealed partial class SettingsViewModel : ObservableObject, IDisposable
     [RelayCommand]
     private void OpenTelegramApps() => PlatformShell.Open("https://my.telegram.org/apps");
 
+    // ---- Telegram: headline post templates ----------------------------------------------------
+
+    public sealed record TemplateStage(string Key, string Name);
+
+    public IReadOnlyList<TemplateStage> TemplateStages { get; } =
+    [
+        new("live", "Стрим идёт"),
+        new("ended", "Стрим закончился, запись обрабатывается"),
+        new("uploaded", "Запись загружена, 720p в процессе"),
+        new("final", "Всё загружено"),
+    ];
+
+    public string PlaceholdersHelp { get; } = string.Join("\n", HeadlineTemplates.Placeholders.Select(p => $"{p.Name} – {p.Description}"));
+
+    public string MarkdownHelp { get; } =
+        "**жирный**   *курсив*   <u>подчёркнутый</u>   ~~зачёркнутый~~   ||спойлер||   `код`   [текст](https://ссылка)\n" +
+        "> строка цитаты   <blockquote expandable>сворачиваемая цитата</blockquote>   \\* – символ без разметки";
+
+    private readonly Dictionary<string, string> _templateTexts;
+
+    [ObservableProperty] private TemplateStage _selectedTemplate;
+    [ObservableProperty] private string _templateText;
+    [ObservableProperty] private FormattedText _templatePreview = new("", []);
+    [ObservableProperty] private string _templateLength = "";
+    [ObservableProperty] private bool _templateTooLong;
+
+    partial void OnSelectedTemplateChanged(TemplateStage value) => TemplateText = _templateTexts[value.Key];
+
+    partial void OnTemplateTextChanged(string value)
+    {
+        _templateTexts[SelectedTemplate.Key] = value;
+        UpdatePreview();
+    }
+
+    partial void OnChannelLoginChanged(string value) => UpdatePreview();
+
+    [RelayCommand]
+    private void ResetTemplate() => TemplateText = DefaultTemplate(SelectedTemplate.Key);
+
+    private static string DefaultTemplate(string key) => key switch
+    {
+        "live" => HeadlineTemplates.DefaultLive,
+        "ended" => HeadlineTemplates.DefaultEnded,
+        "uploaded" => HeadlineTemplates.DefaultUploaded,
+        _ => HeadlineTemplates.DefaultFinal
+    };
+
+    private void UpdatePreview()
+    {
+        if (_templateTexts == null || SelectedTemplate == null) return;   // during construction
+
+        var links = SocialLinks
+            .Where(l => !string.IsNullOrWhiteSpace(l.Name) && !string.IsNullOrWhiteSpace(l.Url))
+            .GroupBy(l => l.Name.Trim())
+            .ToDictionary(g => g.Key, g => g.First().Url.Trim());
+
+        var preview = HeadlineTemplates.Render(TemplateText ?? "", HeadlineTemplates.Sample(links, (ChannelLogin ?? "").Trim()));
+        TemplatePreview = preview;
+
+        // Posts with a preview picture/video are captions (1024 characters), text posts allow 4096.
+        TemplateTooLong = preview.Text.Length > 1024;
+        TemplateLength = $"{preview.Text.Length} / 1024 символов (подпись под превью; без превью – до 4096)";
+    }
+
+    private static string Or(string? custom, string fallback) => string.IsNullOrWhiteSpace(custom) ? fallback : custom;
+
+    private static string? CustomOrNull(string text, string @default) =>
+        Normalize(text) == Normalize(@default) ? null : text;
+
+    private static string Normalize(string s) => s.Replace("\r\n", "\n").Trim();
+
     // ---- Recording ---------------------------------------------------------------------------
 
     [ObservableProperty] private string _outputDirectory;
     [ObservableProperty] private string _streamQuality;
     [ObservableProperty] private EncoderOption _selectedEncoder;
     [ObservableProperty] private decimal _segmentMinutes;
+    [ObservableProperty] private bool _limitRecording;
+    [ObservableProperty] private decimal _maxRecordingMinutes;
+    [ObservableProperty] private bool _recoverUnfinished;
     [ObservableProperty] private string _detectionResult = "";
     [ObservableProperty] private bool _isDetecting;
+    [ObservableProperty] private EncoderOption _selectedEncoder720;
+
+    public IReadOnlyList<EncoderOption> Encoder720Options { get; }
+    public PresetEditorViewModel MainPreset { get; }
+    public PresetEditorViewModel Preset720 { get; }
+
+    // Choosing a specific encoder opens its preset in the editor.
+    partial void OnSelectedEncoderChanged(EncoderOption value)
+    {
+        if (MainPreset?.Encoders.FirstOrDefault(o => o.Value == value.Value) is { } option)
+            MainPreset.SelectedEncoder = option;
+    }
+
+    partial void OnSelectedEncoder720Changed(EncoderOption value)
+    {
+        if (Preset720?.Encoders.FirstOrDefault(o => o.Value == value.Value) is { } option)
+            Preset720.SelectedEncoder = option;
+    }
+
+    private static bool AvailableOnThisOs(string encoder) =>
+        encoder.EndsWith("_amf", StringComparison.Ordinal) ? OperatingSystem.IsWindows()
+        : encoder.EndsWith("_vaapi", StringComparison.Ordinal) ? OperatingSystem.IsLinux()
+        : true;
 
     [RelayCommand]
     private async Task DetectEncoder()
@@ -322,7 +450,20 @@ public sealed partial class SettingsViewModel : ObservableObject, IDisposable
         s.OutputDirectory = OutputDirectory.Trim();
         s.StreamQuality = string.IsNullOrWhiteSpace(StreamQuality) ? "1080p,best,720p" : StreamQuality.Trim();
         s.VideoEncoder = SelectedEncoder.Value;
+        s.Encoder720p = SelectedEncoder720.Value;
+        s.EncoderArgs = MainPreset.ToSettings();
+        s.EncoderArgs720p = Preset720.ToSettings();
         s.SegmentMinutes = (int)SegmentMinutes;
+        s.MaxRecordingMinutes = LimitRecording ? Math.Max(1, (int)MaxRecordingMinutes) : 0;
+        s.RecoverUnfinishedSessions = RecoverUnfinished;
+
+        s.TelegramTemplates = new TelegramPostTemplates
+        {
+            Live = CustomOrNull(_templateTexts["live"], HeadlineTemplates.DefaultLive),
+            Ended = CustomOrNull(_templateTexts["ended"], HeadlineTemplates.DefaultEnded),
+            Uploaded = CustomOrNull(_templateTexts["uploaded"], HeadlineTemplates.DefaultUploaded),
+            Final = CustomOrNull(_templateTexts["final"], HeadlineTemplates.DefaultFinal),
+        };
 
         s.BufferRetentionDays = (double)BufferRetentionDays;
         s.ResultRetentionDays = (double)ResultRetentionDays;

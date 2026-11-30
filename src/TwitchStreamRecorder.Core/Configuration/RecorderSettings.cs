@@ -34,15 +34,28 @@ public sealed class RecorderSettings
     public string TelegramPreviewVideo { get; set; } = string.Empty;
     /// <summary>Also encode a 720p copy and post it to the discussion group.</summary>
     public bool Upload720p { get; set; } = true;
+    /// <summary>Templates of the channel headline post (Markdown); null = built-in text.</summary>
+    public TelegramPostTemplates TelegramTemplates { get; set; } = new();
 
     // ---- Recording ------------------------------------------------------------
     /// <summary>Where sessions are stored. Empty = default for the host (next to the executable for the CLI).</summary>
     public string OutputDirectory { get; set; } = string.Empty;
     /// <summary>Streamlink stream selector, in order of preference.</summary>
     public string StreamQuality { get; set; } = "1080p,best,720p";
-    /// <summary>auto | hevc_qsv | hevc_nvenc | hevc_amf | libx265 | libx264 | copy. auto = hevc_qsv on Windows, libx264 elsewhere.</summary>
+    /// <summary>auto (detect) or an FFmpeg encoder name, see <see cref="Recording.EncoderPresets"/>; <c>copy</c> = no re-encoding.</summary>
     public string VideoEncoder { get; set; } = "auto";
+    /// <summary>Encoder for the 720p copy: auto (H.264 on the detected GPU, else libx264) or an encoder name.</summary>
+    public string Encoder720p { get; set; } = "auto";
+    /// <summary>Custom quality presets per encoder (the options after <c>-c:v</c>); missing = default preset.</summary>
+    public Dictionary<string, string> EncoderArgs { get; set; } = [];
+    /// <summary>Custom quality presets of the 720p copy per encoder.</summary>
+    public Dictionary<string, string> EncoderArgs720p { get; set; } = [];
+    /// <summary>The recording is split into files of this length (does not limit the recording).</summary>
     public int SegmentMinutes { get; set; } = 60;
+    /// <summary>Stop recording a stream after this many minutes; 0 = until the stream ends.</summary>
+    public int MaxRecordingMinutes { get; set; }
+    /// <summary>On start, finish processing of recordings interrupted by a crash or an aborted stop.</summary>
+    public bool RecoverUnfinishedSessions { get; set; }
 
     // ---- Storage --------------------------------------------------------------
     public double BufferRetentionDays { get; set; } = 5;
@@ -85,6 +98,7 @@ public sealed class RecorderSettings
         }
 
         if (SegmentMinutes is < 1 or > 24 * 60) errors.Add("Segment length must be between 1 and 1440 minutes.");
+        if (MaxRecordingMinutes < 0) errors.Add("Maximum recording length must not be negative.");
         if (Empty(StreamQuality)) errors.Add("Stream quality is not set.");
 
         return errors;
@@ -94,8 +108,24 @@ public sealed class RecorderSettings
     {
         var copy = (RecorderSettings)MemberwiseClone();
         copy.SocialLinks = new Dictionary<string, string>(SocialLinks);
+        copy.EncoderArgs = new Dictionary<string, string>(EncoderArgs);
+        copy.EncoderArgs720p = new Dictionary<string, string>(EncoderArgs720p);
+        copy.TelegramTemplates = TelegramTemplates with { };
         return copy;
     }
+}
+
+/// <summary>Markdown templates of the headline post for each stage of a stream; null or empty = built-in default.</summary>
+public sealed record TelegramPostTemplates
+{
+    /// <summary>While the stream is live.</summary>
+    public string? Live { get; set; }
+    /// <summary>The stream has ended, the recording is being processed.</summary>
+    public string? Ended { get; set; }
+    /// <summary>The full-quality recording is posted, the 720p copy is on its way.</summary>
+    public string? Uploaded { get; set; }
+    /// <summary>Everything is posted.</summary>
+    public string? Final { get; set; }
 }
 
 [JsonSourceGenerationOptions(
