@@ -1,0 +1,17 @@
+{
+  "ClientId": "<twitch client id>",
+  "ClientSecret": "<twitch client secret>",
+  "UserToken": "<twitch user access token>",
+  "RefreshToken": "<twitch refresh token>",
+  "ChannelLogin": "<twitch channel login>",
+  "TelegramBotToken": "<telegram bot token>",
+  "TelegramApiId": 0,
+  "TelegramApiHash": "<telegram api hash>",
+  "TelegramChannelId": "@your_channel",
+  "TelegramChannelChatId": "<discussion group id>",
+  "TelegramLogChatId": 0,
+  "SocialLinks": {
+    "Twitch": "https://www.twitch.tv/<login>",
+    "TG": "https://t.me/<channel>"
+  }
+}

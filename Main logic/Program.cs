@@ -5,16 +5,7 @@
 //   TwitchLib.Api
 // Requires Streamlink in PATH
 // ────────────────────────────────────────────────────────────
-// recorder.json ( лежит рядом с exe )
-/*
-{
-  "ClientId":      "aaaa1111bbbb2222",
-  "ClientSecret":  "cccc3333dddd4444",
-  "UserToken":     "eyJh…",          // access_token (может устареть)
-  "RefreshToken":  "eyJy…",          // refresh_token (долго живёт)
-  "ChannelLogin":  "lirik",
-}
-*/
+// recorder.json ( лежит рядом с exe ) — формат описан в README.md
 
 using Serilog;
 using System.Collections.Concurrent;
@@ -25,6 +16,7 @@ using TwitchLib.EventSub.Websockets;
 using TwitchLib.EventSub.Websockets.Core.EventArgs.Channel;
 using TwitchStreamsRecorder;
 using TwitchStreamsRecorder.Helpers;
+using TwitchStreamsRecorder.Network_logic;
 
 internal class Program
 {
@@ -54,7 +46,11 @@ internal class Program
         var json = new ConfigService();
         var config = json.LoadConfig(Path.Combine(AppContext.BaseDirectory, "recorder.json"));
         var tgBot = new TelegramBotClient(config.TelegramBotToken);
-        Log.Logger = Logging.InitRoot(tgBot, 0);
+        Log.Logger = Logging.InitRoot(tgBot, config.TelegramLogChatId);
+
+        var socialLinks = new Dictionary<string, string>(config.SocialLinks);
+        socialLinks.TryAdd("Twitch", $"https://www.twitch.tv/{config.ChannelLogin}");
+        HeadlineTelegramMessageBuilder.Configure(config.SocialLinks, socialLinks["Twitch"]);
 
         var channelPath = Path.Combine(AppContext.BaseDirectory,
                                        $"{config.ChannelLogin}_.log");
@@ -125,7 +121,7 @@ internal class Program
 
         var eventSubscribe = new TwitchEventSubscribeManager(api, _ws, config, channelId, _log);
 
-        await using var tgChannel = new TelegramChannelService(config.TelegramChannelId, config.TelegramChannelChatId, tgBot, 0, "", _log);
+        await using var tgChannel = new TelegramChannelService(config.TelegramChannelId, config.TelegramChannelChatId, tgBot, config.TelegramApiId, config.TelegramApiHash, _log);
         await tgChannel.BotLoginAsync(); // нужно для активации принятия событий (обновлений) _bot.Client.WithUpdateManager(); - таким образом автоматически удаляются сервисные сообщения в тг чате канала о добавлении\удалении новых участников
 
         var result720Cleaner = new Result720CleanerService(

@@ -19,14 +19,15 @@ namespace TwitchStreamsRecorder.Network_logic
             Vod1080Uploaded,
             Final
         }
-        private static readonly IReadOnlyDictionary<string, string> SocialLinks = new Dictionary<string, string>
+        private static IReadOnlyDictionary<string, string> SocialLinks = new Dictionary<string, string>();
+        private static string _liveUrl = string.Empty;
+
+        /// <summary>Sets the links appended to posts (in display order) and the URL of the "stream is live" headline.</summary>
+        public static void Configure(IReadOnlyDictionary<string, string> socialLinks, string liveUrl)
         {
-            ["Twitch"] = "https://example.com",
-            ["TG"] = "https://example.com",
-            ["Inst"] = "https://example.com",
-            ["TikTok"] = "https://example.com",
-            ["DA"] = "https://example.com"
-        };
+            SocialLinks = new Dictionary<string, string>(socialLinks);
+            _liveUrl = liveUrl;
+        }
 
         public static (string Text, MessageEntity[] Entities) Build(StreamInfo info, SessionStage stage)
         {
@@ -80,7 +81,8 @@ namespace TwitchStreamsRecorder.Network_logic
             }
 
             // Соц‑сети в одну строку
-            sb.AppendLine(string.Join(" ⬩ ", SocialLinks.Keys));
+            if (SocialLinks.Count > 0)
+                sb.AppendLine(string.Join(" ⬩ ", SocialLinks.Keys));
 
             var text = sb.ToString();
 
@@ -102,7 +104,7 @@ namespace TwitchStreamsRecorder.Network_logic
             {
                 Add(MessageEntityType.Bold, "New stream is live now");
                 Add(MessageEntityType.Italic, "New stream is live now");
-                Add(MessageEntityType.TextLink, "New stream is live now", SocialLinks["Twitch"]);
+                Add(MessageEntityType.TextLink, "New stream is live now", _liveUrl);
 
                 Add(MessageEntityType.Blockquote, $"({info.Date:dd.MM.yyyy})");
             }

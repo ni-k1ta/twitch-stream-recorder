@@ -16,7 +16,7 @@ A console service that automatically records a Twitch channel whenever it goes l
 - **OAuth token refresh** — access tokens are refreshed in the background and persisted to the config file.
 - **Housekeeping** — retention-based cleanup of buffers, results and logs, plus a disk space guard (keeps at least 5 GB free).
 - **Dependency management** — installs FFmpeg and Streamlink via `winget` (or `choco`) if missing and checks for updates every 14 days.
-- Structured logging (Serilog) to console and daily rolling files; errors are also forwarded to Telegram.
+- Structured logging (Serilog) to console and daily rolling files; errors can also be forwarded to a Telegram chat.
 
 ## Requirements
 
@@ -29,11 +29,11 @@ A console service that automatically records a Twitch channel whenever it goes l
 
 ## Installation
 
-Download the archive from the [latest release](https://github.com/ni-k1ta/twitch-stream-recorder/releases/latest), extract it, create `recorder.json` next to the executable (see below) and run `TwitchStreamsRecorder.exe`.
+Download the archive from the [latest release](https://github.com/ni-k1ta/twitch-stream-recorder/releases/latest), extract it, create `recorder.json` next to the executable (see [Configuration](#configuration)) and run `TwitchStreamsRecorder.exe`.
 
 ## Configuration
 
-`recorder.json`:
+Copy [`recorder.example.json`](recorder.example.json) to `recorder.json` next to the executable and fill in the values:
 
 ```json
 {
@@ -42,9 +42,16 @@ Download the archive from the [latest release](https://github.com/ni-k1ta/twitch
   "UserToken": "<twitch user access token>",
   "RefreshToken": "<twitch refresh token>",
   "ChannelLogin": "<twitch channel login>",
+  "TelegramBotToken": "<telegram bot token>",
+  "TelegramApiId": 0,
+  "TelegramApiHash": "<telegram api hash>",
   "TelegramChannelId": "@your_channel",
   "TelegramChannelChatId": "<discussion group id>",
-  "TelegramBotToken": "<telegram bot token>"
+  "TelegramLogChatId": 0,
+  "SocialLinks": {
+    "Twitch": "https://www.twitch.tv/<login>",
+    "TG": "https://t.me/<channel>"
+  }
 }
 ```
 
@@ -53,9 +60,12 @@ Download the archive from the [latest release](https://github.com/ni-k1ta/twitch
 | `ClientId`, `ClientSecret` | Twitch application credentials (required) |
 | `UserToken`, `RefreshToken` | Twitch user tokens; `UserToken` is refreshed and written back automatically |
 | `ChannelLogin` | Login of the channel to record (required) |
+| `TelegramBotToken` | Telegram bot token (required) |
+| `TelegramApiId`, `TelegramApiHash` | Telegram API credentials from [my.telegram.org](https://my.telegram.org/apps), used to upload videos up to 2 GB (required) |
 | `TelegramChannelId` | Telegram channel for VOD posts |
 | `TelegramChannelChatId` | Discussion group linked to the channel (720p uploads) |
-| `TelegramBotToken` | Telegram bot token |
+| `TelegramLogChatId` | Chat that receives error logs from the bot; `0` disables it |
+| `SocialLinks` | Links appended to channel posts, in display order (optional). The `Twitch` entry is also used for the "stream is live" link; defaults to `twitch.tv/<ChannelLogin>` |
 
 > `recorder.json` contains secrets — never commit it to version control.
 
