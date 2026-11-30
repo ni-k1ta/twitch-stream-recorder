@@ -1,0 +1,17 @@
+# Build output
+bin/
+obj/
+publish/
+
+# IDE
+.vs/
+.vscode/
+.idea/
+*.user
+
+# Secrets and runtime data
+recorder.json
+*.tmp
+*.log
+*.session
+*_*-*-*/
