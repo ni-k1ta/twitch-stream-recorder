@@ -1,17 +1,42 @@
 {
+  // Twitch
   "ClientId": "<twitch client id>",
-  "ClientSecret": "<twitch client secret>",
+  "ClientSecret": "",                       // optional for public clients
   "UserToken": "<twitch user access token>",
   "RefreshToken": "<twitch refresh token>",
   "ChannelLogin": "<twitch channel login>",
+
+  // Telegram (optional; set "TelegramEnabled": false to only record to disk)
+  "TelegramEnabled": true,
   "TelegramBotToken": "<telegram bot token>",
   "TelegramApiId": 0,
   "TelegramApiHash": "<telegram api hash>",
   "TelegramChannelId": "@your_channel",
-  "TelegramChannelChatId": "<discussion group id>",
+  "TelegramChannelChatId": "@your_channel_chat",
   "TelegramLogChatId": 0,
+  "TelegramPreviewVideo": "",               // empty = Twitch stream thumbnail
+  "Upload720p": true,
   "SocialLinks": {
     "Twitch": "https://www.twitch.tv/<login>",
     "TG": "https://t.me/<channel>"
-  }
+  },
+
+  // Recording
+  "OutputDirectory": "",                    // empty = next to this file
+  "StreamQuality": "1080p,best,720p",
+  "VideoEncoder": "auto",                   // auto | hevc_nvenc | hevc_amf | hevc_vaapi | hevc_qsv | libx264 | libx265 | copy
+  "SegmentMinutes": 60,
+
+  // Storage
+  "BufferRetentionDays": 5,
+  "ResultRetentionDays": 10,                // 0 = keep forever
+  "Result720RetentionHours": 10,
+  "LogRetentionDays": 10,
+  "MinFreeSpaceGb": 5,
+
+  // Tools
+  "FfmpegPath": "",
+  "StreamlinkPath": "",
+  "AutoInstallTools": true,
+  "AutoUpdateTools": true
 }

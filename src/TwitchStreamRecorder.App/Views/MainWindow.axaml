@@ -1,0 +1,201 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:TwitchStreamRecorder.App.ViewModels"
+        x:Class="TwitchStreamRecorder.App.Views.MainWindow"
+        x:DataType="vm:MainViewModel"
+        Title="Twitch Stream Recorder"
+        Icon="/Assets/app.ico"
+        Width="1120" Height="740" MinWidth="720" MinHeight="480"
+        WindowStartupLocation="CenterScreen"
+        Background="{DynamicResource WindowBackground}">
+
+  <Panel>
+    <Grid RowDefinitions="Auto,Auto,*">
+
+      <!-- ===== header ===== -->
+      <Border Grid.Row="0" Padding="20,16" BorderBrush="{DynamicResource CardBorder}" BorderThickness="0,0,0,1">
+        <Grid ColumnDefinitions="Auto,*,Auto">
+          <Image Source="/Assets/app.png" Width="40" Height="40" VerticalAlignment="Center" />
+          <StackPanel Grid.Column="1" Margin="14,0,0,0" VerticalAlignment="Center">
+            <TextBlock Text="Twitch Stream Recorder" FontSize="18" FontWeight="SemiBold" />
+            <TextBlock Classes="caption" Text="{Binding ChannelText}" IsVisible="{Binding ChannelText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+          </StackPanel>
+
+          <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+            <Border CornerRadius="14" Padding="12,6" Background="{DynamicResource CardBackground}"
+                    BorderBrush="{DynamicResource CardBorder}" BorderThickness="1" VerticalAlignment="Center">
+              <StackPanel Orientation="Horizontal" Spacing="8">
+                <Ellipse Width="10" Height="10" Fill="{Binding StateBrush}" VerticalAlignment="Center" />
+                <TextBlock Text="{Binding StateText}" VerticalAlignment="Center" />
+              </StackPanel>
+            </Border>
+            <Button Classes="accent" Content="{Binding ToggleText}" Command="{Binding ToggleRecorderCommand}" MinWidth="110"
+                    HorizontalContentAlignment="Center" />
+            <Button Content="Настройки" Command="{Binding OpenSettingsCommand}" />
+          </StackPanel>
+        </Grid>
+      </Border>
+
+      <!-- ===== error banner ===== -->
+      <Border Grid.Row="1" IsVisible="{Binding HasError}" Margin="20,16,20,0" Padding="16,12" CornerRadius="10"
+              Background="{DynamicResource DangerBackground}" BorderBrush="{DynamicResource DangerBorder}" BorderThickness="1">
+        <Grid ColumnDefinitions="*,Auto">
+          <StackPanel Spacing="4">
+            <TextBlock Text="Запись не запущена" FontWeight="SemiBold" />
+            <SelectableTextBlock Text="{Binding ErrorText}" TextWrapping="Wrap" />
+          </StackPanel>
+          <Button Grid.Column="1" Content="Открыть настройки" Command="{Binding OpenSettingsCommand}" VerticalAlignment="Center" Margin="12,0,0,0" />
+        </Grid>
+      </Border>
+
+      <!-- ===== content ===== -->
+      <Grid Grid.Row="2" Margin="20" ColumnDefinitions="360,16,*">
+
+        <ScrollViewer Grid.Column="0" VerticalScrollBarVisibility="Auto">
+          <StackPanel Spacing="12">
+
+            <!-- status -->
+            <Border Classes="card">
+              <StackPanel Spacing="6">
+                <TextBlock Text="{Binding Headline}" FontSize="20" FontWeight="SemiBold" TextWrapping="Wrap" />
+                <TextBlock Classes="hint" Text="{Binding Subline}" />
+
+                <StackPanel IsVisible="{Binding HasStreamInfo}" Spacing="2" Margin="0,10,0,0">
+                  <TextBlock Classes="caption" Text="Название" />
+                  <TextBlock Text="{Binding StreamTitle}" TextWrapping="Wrap" />
+                  <TextBlock Classes="caption" Text="Категория" Margin="0,6,0,0" />
+                  <TextBlock Text="{Binding StreamCategory}" TextWrapping="Wrap" />
+                </StackPanel>
+
+                <Button Content="Открыть папку записи" Command="{Binding OpenSessionFolderCommand}" Margin="0,10,0,0"
+                        IsVisible="{Binding HasStreamInfo}" />
+              </StackPanel>
+            </Border>
+
+            <!-- activities -->
+            <Border Classes="card">
+              <StackPanel>
+                <TextBlock Classes="section" Text="Обработка" />
+                <TextBlock Classes="hint" Text="Нет активных задач" IsVisible="{Binding !HasActivities}" />
+                <ItemsControl ItemsSource="{Binding Activities}">
+                  <ItemsControl.ItemsPanel>
+                    <ItemsPanelTemplate>
+                      <StackPanel Spacing="12" />
+                    </ItemsPanelTemplate>
+                  </ItemsControl.ItemsPanel>
+                  <ItemsControl.ItemTemplate>
+                    <DataTemplate x:DataType="vm:ActivityViewModel">
+                      <StackPanel Spacing="4">
+                        <TextBlock Text="{Binding Text}" TextWrapping="Wrap" />
+                        <ProgressBar Value="{Binding Progress}" IsIndeterminate="{Binding !HasProgress}" Minimum="0" Maximum="100"
+                                     Foreground="{DynamicResource AccentBrand}" Height="6" MinHeight="6" />
+                        <TextBlock Classes="caption" Text="{Binding ProgressText}" IsVisible="{Binding HasProgress}" />
+                      </StackPanel>
+                    </DataTemplate>
+                  </ItemsControl.ItemTemplate>
+                </ItemsControl>
+              </StackPanel>
+            </Border>
+
+            <!-- system -->
+            <Border Classes="card">
+              <StackPanel Spacing="2">
+                <TextBlock Classes="section" Text="Система" />
+
+                <TextBlock Classes="caption" Text="Кодировщик видео" />
+                <TextBlock Text="{Binding EncoderText}" TextWrapping="Wrap" />
+
+                <TextBlock Classes="caption" Text="Видеокарты" Margin="0,8,0,0" />
+                <TextBlock Text="{Binding GpusText}" TextWrapping="Wrap" />
+
+                <TextBlock Classes="caption" Text="Папка с записями" Margin="0,8,0,0" />
+                <SelectableTextBlock Text="{Binding OutputFolder}" TextWrapping="Wrap" />
+                <TextBlock Classes="caption" Text="{Binding FreeSpaceText}" />
+                <Button Content="Открыть папку" Command="{Binding OpenOutputFolderCommand}" Margin="0,6,0,0" />
+
+                <TextBlock Classes="caption" Text="Токен Twitch" Margin="0,10,0,0" />
+                <TextBlock Text="{Binding TokenText}" TextWrapping="Wrap" />
+              </StackPanel>
+            </Border>
+          </StackPanel>
+        </ScrollViewer>
+
+        <!-- ===== tabs ===== -->
+        <Border Grid.Column="2" Classes="card" Padding="8">
+          <TabControl>
+            <TabItem Header="Журнал">
+              <Grid RowDefinitions="Auto,*">
+                <StackPanel Orientation="Horizontal" Spacing="16" Margin="8,4,8,8">
+                  <CheckBox Content="Подробный журнал" IsChecked="{Binding VerboseLog}" />
+                  <CheckBox Content="Автопрокрутка" IsChecked="{Binding AutoScroll}" />
+                  <Button Content="Очистить" Command="{Binding ClearLogCommand}" />
+                  <Button Content="Папка логов" Command="{Binding OpenLogsFolderCommand}" />
+                </StackPanel>
+                <ListBox x:Name="LogList" Grid.Row="1" ItemsSource="{Binding Logs}" SelectionMode="Multiple"
+                         Background="Transparent" KeyDown="OnLogKeyDown">
+                  <ListBox.Styles>
+                    <Style Selector="ListBoxItem">
+                      <Setter Property="Padding" Value="8,3" />
+                      <Setter Property="MinHeight" Value="0" />
+                    </Style>
+                  </ListBox.Styles>
+                  <ListBox.ContextMenu>
+                    <ContextMenu>
+                      <MenuItem Header="Копировать" Click="OnCopyLog" InputGesture="Ctrl+C" />
+                    </ContextMenu>
+                  </ListBox.ContextMenu>
+                  <ListBox.ItemTemplate>
+                    <DataTemplate x:DataType="vm:LogEntryViewModel">
+                      <Grid ColumnDefinitions="64,36,150,*">
+                        <TextBlock Text="{Binding Time}" Foreground="{DynamicResource MutedText}" FontFamily="Consolas,Menlo,monospace" FontSize="12" />
+                        <TextBlock Grid.Column="1" Text="{Binding LevelText}" Foreground="{Binding Brush}" FontFamily="Consolas,Menlo,monospace" FontSize="12" />
+                        <TextBlock Grid.Column="2" Text="{Binding Source}" Foreground="{DynamicResource MutedText}" FontSize="12" TextTrimming="CharacterEllipsis" />
+                        <TextBlock Grid.Column="3" Text="{Binding Message}" Foreground="{Binding Brush}" TextWrapping="Wrap" FontSize="12" />
+                      </Grid>
+                    </DataTemplate>
+                  </ListBox.ItemTemplate>
+                </ListBox>
+              </Grid>
+            </TabItem>
+
+            <TabItem Header="Записи">
+              <Grid RowDefinitions="Auto,*">
+                <StackPanel Orientation="Horizontal" Spacing="8" Margin="8,4,8,8">
+                  <Button Content="Обновить" Command="{Binding RefreshSessionsCommand}" />
+                  <Button Content="Открыть папку" Command="{Binding OpenOutputFolderCommand}" />
+                </StackPanel>
+                <TextBlock Grid.Row="1" Classes="hint" Margin="8" IsVisible="{Binding !HasSessions}"
+                           Text="Записей пока нет. Здесь появятся папки сессий, когда канал выйдет в эфир." />
+                <ListBox Grid.Row="1" ItemsSource="{Binding Sessions}" Background="Transparent" IsVisible="{Binding HasSessions}">
+                  <ListBox.ItemTemplate>
+                    <DataTemplate x:DataType="vm:SessionItemViewModel">
+                      <Grid ColumnDefinitions="*,Auto" Margin="0,4">
+                        <StackPanel>
+                          <TextBlock Text="{Binding Name}" FontWeight="SemiBold" />
+                          <TextBlock Classes="caption">
+                            <Run Text="{Binding DateText}" />
+                            <Run Text=" • " />
+                            <Run Text="{Binding Details}" />
+                          </TextBlock>
+                        </StackPanel>
+                        <Button Grid.Column="1" Content="Открыть" Command="{Binding OpenCommand}" VerticalAlignment="Center" />
+                      </Grid>
+                    </DataTemplate>
+                  </ListBox.ItemTemplate>
+                </ListBox>
+              </Grid>
+            </TabItem>
+          </TabControl>
+        </Border>
+      </Grid>
+    </Grid>
+
+    <!-- ===== exiting overlay ===== -->
+    <Border IsVisible="{Binding IsExiting}" Background="#C016141C">
+      <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="12">
+        <ProgressBar IsIndeterminate="True" Width="220" Foreground="{DynamicResource AccentBrand}" />
+        <TextBlock Text="Завершение работы…" HorizontalAlignment="Center" />
+      </StackPanel>
+    </Border>
+  </Panel>
+</Window>

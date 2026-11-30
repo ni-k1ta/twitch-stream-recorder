@@ -1,0 +1,240 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:TwitchStreamRecorder.App.ViewModels"
+        x:Class="TwitchStreamRecorder.App.Views.SettingsWindow"
+        x:DataType="vm:SettingsViewModel"
+        Title="Настройки — Twitch Stream Recorder"
+        Icon="/Assets/app.ico"
+        Width="760" Height="680" MinWidth="560" MinHeight="420"
+        WindowStartupLocation="CenterOwner"
+        Background="{DynamicResource WindowBackground}">
+
+  <Window.Styles>
+    <Style Selector="TextBlock.label">
+      <Setter Property="Margin" Value="0,14,0,4" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+    </Style>
+    <Style Selector="StackPanel.page">
+      <Setter Property="Margin" Value="20,8,24,24" />
+    </Style>
+    <Style Selector="NumericUpDown">
+      <Setter Property="Width" Value="160" />
+      <Setter Property="HorizontalAlignment" Value="Left" />
+    </Style>
+  </Window.Styles>
+
+  <Grid RowDefinitions="Auto,*,Auto">
+
+    <!-- first-run hint -->
+    <Border Grid.Row="0" IsVisible="{Binding IsFirstRun}" Margin="20,16,20,0" Classes="card">
+      <StackPanel Spacing="4">
+        <TextBlock Text="Добро пожаловать!" FontSize="16" FontWeight="SemiBold" />
+        <TextBlock Classes="hint" Text="Для записи нужно указать канал и войти в Twitch (вкладка Twitch). Публикация в Telegram необязательна — без неё записи просто сохраняются на диск." />
+      </StackPanel>
+    </Border>
+
+    <TabControl Grid.Row="1" Margin="8,8,8,0">
+
+      <!-- ===================== Twitch ===================== -->
+      <TabItem Header="Twitch">
+        <ScrollViewer>
+          <StackPanel Classes="page">
+            <TextBlock Classes="label" Text="Канал" />
+            <TextBox Text="{Binding ChannelLogin}" Watermark="логин канала, например shroud" />
+            <TextBlock Classes="hint" Text="Логин из адреса канала: twitch.tv/логин" />
+
+            <TextBlock Classes="label" Text="Client ID приложения Twitch" />
+            <TextBox Text="{Binding ClientId}" />
+            <TextBlock Classes="hint">
+              Создайте приложение в консоли разработчика Twitch (категория любая, OAuth Redirect URL — http://localhost). Для входа кнопкой ниже рекомендуется тип клиента «Public».
+            </TextBlock>
+            <Button Content="Открыть консоль разработчика Twitch" Command="{Binding OpenTwitchConsoleCommand}" Margin="0,6,0,0" />
+
+            <TextBlock Classes="label" Text="Client Secret (для конфиденциального клиента)" />
+            <TextBox Text="{Binding ClientSecret}" PasswordChar="•" RevealPassword="False" />
+            <TextBlock Classes="hint" Text="Можно оставить пустым, если приложение публичное." />
+
+            <TextBlock Classes="label" Text="Вход в Twitch" />
+            <TextBlock Text="{Binding AuthStatus}" TextWrapping="Wrap" />
+            <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,8,0,0">
+              <Button Classes="accent" Content="Войти через Twitch" Command="{Binding SignInWithTwitchCommand}" IsEnabled="{Binding !IsSigningIn}" />
+              <Button Content="Отмена" Command="{Binding CancelSignInCommand}" IsVisible="{Binding IsSigningIn}" />
+            </StackPanel>
+
+            <Border Classes="card" Margin="0,10,0,0" IsVisible="{Binding IsSigningIn}">
+              <StackPanel Spacing="6">
+                <TextBlock Classes="caption" Text="Код подтверждения" />
+                <SelectableTextBlock Text="{Binding SignInCode}" FontSize="26" FontWeight="Bold" LetterSpacing="4" />
+                <Button Content="Открыть страницу подтверждения" Command="{Binding OpenSignInUrlCommand}" />
+              </StackPanel>
+            </Border>
+            <TextBlock Classes="hint" Text="{Binding SignInMessage}" Margin="0,6,0,0" />
+
+            <Expander Header="Токены вручную" Margin="0,16,0,0" HorizontalAlignment="Stretch">
+              <StackPanel>
+                <TextBlock Classes="hint" Text="Если вход кнопкой недоступен, можно вставить user и refresh токены, полученные для этого Client ID." />
+                <TextBlock Classes="label" Text="User (access) token" />
+                <TextBox Text="{Binding UserToken}" PasswordChar="•" />
+                <TextBlock Classes="label" Text="Refresh token" />
+                <TextBox Text="{Binding RefreshToken}" PasswordChar="•" />
+              </StackPanel>
+            </Expander>
+          </StackPanel>
+        </ScrollViewer>
+      </TabItem>
+
+      <!-- ===================== Telegram ===================== -->
+      <TabItem Header="Telegram">
+        <ScrollViewer>
+          <StackPanel Classes="page">
+            <CheckBox Content="Публиковать записи в Telegram" IsChecked="{Binding TelegramEnabled}" Margin="0,12,0,0" />
+            <TextBlock Classes="hint" Text="Пост о начале стрима, записи 1080p в канал и 720p в комментарии (чат обсуждения)." />
+
+            <StackPanel IsEnabled="{Binding TelegramEnabled}">
+              <TextBlock Classes="label" Text="Токен бота" />
+              <TextBox Text="{Binding TelegramBotToken}" PasswordChar="•" Watermark="123456:ABC…" />
+              <TextBlock Classes="hint" Text="Бот должен быть администратором канала и чата обсуждения." />
+
+              <TextBlock Classes="label" Text="Telegram API ID и API hash" />
+              <Grid ColumnDefinitions="160,8,*">
+                <TextBox Text="{Binding TelegramApiId}" Watermark="API ID" />
+                <TextBox Grid.Column="2" Text="{Binding TelegramApiHash}" PasswordChar="•" Watermark="API hash" />
+              </Grid>
+              <TextBlock Classes="hint" Text="Нужны для загрузки видео до 2 ГБ. Получить: my.telegram.org → API development tools." />
+              <Button Content="Открыть my.telegram.org" Command="{Binding OpenTelegramAppsCommand}" Margin="0,6,0,0" />
+
+              <TextBlock Classes="label" Text="Канал" />
+              <TextBox Text="{Binding TelegramChannelId}" Watermark="@channel или -100…" />
+
+              <TextBlock Classes="label" Text="Чат обсуждения канала" />
+              <TextBox Text="{Binding TelegramChannelChatId}" Watermark="@channel_chat или -100…" />
+              <CheckBox Content="Загружать копию в 720p в комментарии" IsChecked="{Binding Upload720p}" Margin="0,6,0,0" />
+
+              <TextBlock Classes="label" Text="Видео для поста о начале стрима (необязательно)" />
+              <Grid ColumnDefinitions="*,8,Auto">
+                <TextBox Text="{Binding TelegramPreviewVideo}" Watermark="не задано — будет миниатюра стрима с Twitch" />
+                <Button Grid.Column="2" Content="Обзор…" Click="OnBrowsePreviewVideo" />
+              </Grid>
+
+              <TextBlock Classes="label" Text="Чат для уведомлений об ошибках (необязательно)" />
+              <TextBox Text="{Binding TelegramLogChatId}" Watermark="числовой ID; пусто — не отправлять" />
+
+              <TextBlock Classes="label" Text="Ссылки под постом" />
+              <TextBlock Classes="hint" Text="Показываются строкой в конце поста, в этом порядке. Ссылка с названием «Twitch» используется и в заголовке." />
+              <ItemsControl ItemsSource="{Binding SocialLinks}" Margin="0,6,0,0">
+                <ItemsControl.ItemTemplate>
+                  <DataTemplate x:DataType="vm:SocialLinkViewModel">
+                    <Grid ColumnDefinitions="140,8,*,8,Auto" Margin="0,0,0,6">
+                      <TextBox Text="{Binding Name}" Watermark="Название" />
+                      <TextBox Grid.Column="2" Text="{Binding Url}" Watermark="https://…" />
+                      <Button Grid.Column="4" Content="✕"
+                              Command="{Binding $parent[Window].((vm:SettingsViewModel)DataContext).RemoveSocialLinkCommand}"
+                              CommandParameter="{Binding}" />
+                    </Grid>
+                  </DataTemplate>
+                </ItemsControl.ItemTemplate>
+              </ItemsControl>
+              <Button Content="Добавить ссылку" Command="{Binding AddSocialLinkCommand}" />
+            </StackPanel>
+          </StackPanel>
+        </ScrollViewer>
+      </TabItem>
+
+      <!-- ===================== Recording ===================== -->
+      <TabItem Header="Запись">
+        <ScrollViewer>
+          <StackPanel Classes="page">
+            <TextBlock Classes="label" Text="Папка для записей" />
+            <Grid ColumnDefinitions="*,8,Auto">
+              <TextBox Text="{Binding OutputDirectory}" Watermark="{Binding DefaultOutputFolder}" />
+              <Button Grid.Column="2" Content="Обзор…" Click="OnBrowseOutputFolder" />
+            </Grid>
+
+            <TextBlock Classes="label" Text="Кодировщик видео" />
+            <ComboBox ItemsSource="{Binding EncoderOptions}" SelectedItem="{Binding SelectedEncoder}" HorizontalAlignment="Stretch" />
+            <TextBlock Classes="hint" Text="Автоматический выбор проверяет видеокарты и пробно кодирует несколько кадров: NVIDIA NVENC → AMD (AMF / VAAPI) → Intel Quick Sync → процессор (x264). Если аппаратный кодировщик начнёт сбоить во время записи, будет использован процессор." />
+            <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,8,0,0">
+              <Button Content="Определить сейчас" Command="{Binding DetectEncoderCommand}" IsEnabled="{Binding !IsDetecting}" />
+              <ProgressBar IsIndeterminate="True" Width="120" IsVisible="{Binding IsDetecting}" Foreground="{DynamicResource AccentBrand}" />
+            </StackPanel>
+            <SelectableTextBlock Text="{Binding DetectionResult}" TextWrapping="Wrap" Margin="0,6,0,0" />
+
+            <TextBlock Classes="label" Text="Качество потока (Streamlink)" />
+            <TextBox Text="{Binding StreamQuality}" />
+            <TextBlock Classes="hint" Text="Варианты через запятую в порядке предпочтения, например: 1080p,best,720p" />
+
+            <TextBlock Classes="label" Text="Длина одного файла записи, минут" />
+            <NumericUpDown Value="{Binding SegmentMinutes}" Minimum="1" Maximum="1440" Increment="5" FormatString="0" />
+          </StackPanel>
+        </ScrollViewer>
+      </TabItem>
+
+      <!-- ===================== Storage ===================== -->
+      <TabItem Header="Хранение">
+        <ScrollViewer>
+          <StackPanel Classes="page">
+            <TextBlock Classes="label" Text="Готовые записи хранить, дней" />
+            <NumericUpDown Value="{Binding ResultRetentionDays}" Minimum="0" Maximum="3650" Increment="1" FormatString="0.#" />
+            <TextBlock Classes="hint" Text="0 — хранить всегда." />
+
+            <TextBlock Classes="label" Text="Исходные буфер-файлы (.ts) хранить, дней" />
+            <NumericUpDown Value="{Binding BufferRetentionDays}" Minimum="0.1" Maximum="365" Increment="1" FormatString="0.#" />
+
+            <TextBlock Classes="label" Text="Остатки 720p хранить, часов" />
+            <NumericUpDown Value="{Binding Result720RetentionHours}" Minimum="1" Maximum="720" Increment="1" FormatString="0.#" />
+
+            <TextBlock Classes="label" Text="Логи хранить, дней" />
+            <NumericUpDown Value="{Binding LogRetentionDays}" Minimum="1" Maximum="365" Increment="1" FormatString="0.#" />
+
+            <TextBlock Classes="label" Text="Минимум свободного места во время записи, ГБ" />
+            <NumericUpDown Value="{Binding MinFreeSpaceGb}" Minimum="1" Maximum="10000" Increment="1" FormatString="0.#" />
+            <TextBlock Classes="hint" Text="При нехватке места удаляются самые старые буфер-файлы (старше 3 дней)." />
+          </StackPanel>
+        </ScrollViewer>
+      </TabItem>
+
+      <!-- ===================== Application ===================== -->
+      <TabItem Header="Приложение">
+        <ScrollViewer>
+          <StackPanel Classes="page" Spacing="2">
+            <CheckBox Content="Запускать вместе с системой (свёрнуто в трей)" IsChecked="{Binding RunAtLogin}" IsEnabled="{Binding AutostartSupported}" Margin="0,12,0,0" />
+            <CheckBox Content="Начинать ожидание стрима сразу после запуска приложения" IsChecked="{Binding StartOnLaunch}" />
+            <CheckBox Content="Кнопка закрытия окна сворачивает в трей" IsChecked="{Binding CloseToTray}" />
+
+            <TextBlock Classes="label" Text="Сторонние программы" />
+            <CheckBox Content="Устанавливать ffmpeg и Streamlink автоматически, если их нет" IsChecked="{Binding AutoInstallTools}" />
+            <CheckBox Content="Обновлять ffmpeg и Streamlink автоматически (раз в 14 дней)" IsChecked="{Binding AutoUpdateTools}" />
+            <TextBlock Classes="hint" Text="Windows: через winget (или Chocolatey). Linux: через apt (нужен sudo без пароля)." />
+
+            <TextBlock Classes="label" Text="Путь к ffmpeg (необязательно)" />
+            <Grid ColumnDefinitions="*,8,Auto">
+              <TextBox Text="{Binding FfmpegPath}" Watermark="поиск в PATH" />
+              <Button Grid.Column="2" Content="Обзор…" Click="OnBrowseFfmpeg" />
+            </Grid>
+
+            <TextBlock Classes="label" Text="Путь к Streamlink (необязательно)" />
+            <Grid ColumnDefinitions="*,8,Auto">
+              <TextBox Text="{Binding StreamlinkPath}" Watermark="поиск в PATH" />
+              <Button Grid.Column="2" Content="Обзор…" Click="OnBrowseStreamlink" />
+            </Grid>
+
+            <TextBlock Classes="label" Text="Файл настроек" />
+            <SelectableTextBlock Text="{Binding ConfigFilePath}" TextWrapping="Wrap" />
+            <Button Content="Открыть папку данных" Command="{Binding OpenDataFolderCommand}" Margin="0,6,0,0" />
+          </StackPanel>
+        </ScrollViewer>
+      </TabItem>
+    </TabControl>
+
+    <!-- ===== footer ===== -->
+    <Border Grid.Row="2" Padding="20,12" BorderBrush="{DynamicResource CardBorder}" BorderThickness="0,1,0,0">
+      <Grid ColumnDefinitions="*,Auto">
+        <SelectableTextBlock Text="{Binding ErrorText}" Foreground="#FF8A8A" TextWrapping="Wrap" VerticalAlignment="Center" Margin="0,0,16,0" />
+        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8">
+          <Button Content="Отмена" Command="{Binding CancelCommand}" IsCancel="True" MinWidth="96" HorizontalContentAlignment="Center" />
+          <Button Classes="accent" Content="Сохранить" Command="{Binding SaveCommand}" MinWidth="110" HorizontalContentAlignment="Center" />
+        </StackPanel>
+      </Grid>
+    </Border>
+  </Grid>
+</Window>

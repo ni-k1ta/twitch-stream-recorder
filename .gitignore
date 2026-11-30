@@ -2,6 +2,8 @@
 bin/
 obj/
 publish/
+dist/
+TestResults/
 
 # IDE
 .vs/
@@ -9,9 +11,15 @@ publish/
 .idea/
 *.user
 
-# Secrets and runtime data
+# Secrets and runtime data (never commit)
 recorder.json
+settings.json
+*.session
+wtbot.db
+Updates.state
 *.tmp
 *.log
-*.session
-*_*-*-*/
+newStreamPreview_720p.mp4
+
+# Recording sessions created next to the CLI
+*_????-??-??/

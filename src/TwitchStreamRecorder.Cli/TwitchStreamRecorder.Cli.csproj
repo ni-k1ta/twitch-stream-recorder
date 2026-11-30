@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>TwitchStreamRecorder.Cli</RootNamespace>
+    <!-- Lower-case name, conventional for a CLI on Linux: ./twitch-stream-recorder -->
+    <AssemblyName>twitch-stream-recorder</AssemblyName>
+    <ApplicationIcon>..\TwitchStreamRecorder.App\Assets\app.ico</ApplicationIcon>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\TwitchStreamRecorder.Core\TwitchStreamRecorder.Core.csproj" />
+  </ItemGroup>
+
+</Project>
